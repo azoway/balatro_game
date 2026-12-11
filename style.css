@@ -22,6 +22,8 @@
 }
 
 * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; }
+/* 玩家需要复制的文本（种子/说明/图鉴）恢复可选 */
+#seed-line, #help-body, #collection, #deck-view, #run-info { user-select: text; }
 
 body {
   font-family: "Trebuchet MS", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -29,6 +31,7 @@ body {
     radial-gradient(ellipse at 50% 30%, #2a6a52 0%, #1a4a3a 55%, #0f3328 100%);
   color: var(--text);
   height: 100vh;
+  height: 100dvh;   /* 移动浏览器地址栏伸缩时不跳变 */
   overflow: hidden;
 }
 
@@ -61,6 +64,7 @@ body::after {
 #game {
   display: flex;
   height: 100vh;
+  height: 100dvh;
   position: relative;
   z-index: 1;
 }
@@ -96,7 +100,7 @@ body::after {
   text-shadow: 1px 2px 0 rgba(0,0,0,.45);
   margin-bottom: 8px;
 }
-.blind-name.big-blind { background: var(--orange-d); }
+.blind-name.big-blind { background: #b35c00; }   /* 白字对比 4.7:1（原 --orange-d 仅 3.1:1） */
 .blind-name.boss-blind { background: #7a1fa0; }
 
 .blind-body { display: flex; align-items: center; gap: 10px; }
@@ -170,8 +174,8 @@ body::after {
   text-shadow: 1px 2px 0 rgba(0,0,0,.4);
   transition: transform .1s;
 }
-.chips-box { background: var(--chip-blue); }
-.mult-box { background: var(--mult-red); }
+.chips-box { background: #0077c8; }   /* 白字对比 4.7:1（原 chip-blue 2.7:1）；--chip-blue 仍用于深底上的文字 */
+.mult-box { background: #d92c20; }   /* 白字对比 4.9:1 */
 .chips-box.bump, .mult-box.bump { transform: scale(1.15); }
 .times { font-size: 24px; font-weight: 900; color: var(--red); }
 
@@ -198,6 +202,7 @@ body::after {
   border: none;
   border-radius: 8px;
   padding: 8px;
+  min-height: 36px;   /* 次级按钮触摸下限 */
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
@@ -208,11 +213,14 @@ body::after {
 
 .hotkeys {
   font-size: 10px;
-  color: rgba(255,255,255,.35);
+  color: rgba(255,255,255,.65);   /* 对比由约 3.0:1 提升到约 6.5:1 */
   line-height: 1.5;
   text-align: center;
   padding: 2px 4px;
 }
+
+button.hotkeys { background: none; border: none; font-family: inherit; width: 100%; cursor: pointer; }
+button.hotkeys:hover { color: #fff; }
 
 /* ===== 主区域 ===== */
 #main {
@@ -254,6 +262,8 @@ body::after {
   padding-bottom: 8px;
 }
 #deck-info {
+  border: none;
+  font-family: inherit;
   position: absolute;
   right: 4px;
   bottom: 6px;
@@ -599,11 +609,11 @@ body::after {
 }
 .btn:active { transform: translateY(3px); }
 .btn:disabled { filter: grayscale(.7) brightness(.55); cursor: not-allowed; }
-.btn-blue { background: var(--blue); box-shadow: 0 5px 0 var(--blue-d); }
-.btn-red { background: var(--red); box-shadow: 0 5px 0 var(--red-d); }
-.btn-orange { background: var(--orange); box-shadow: 0 5px 0 var(--orange-d); }
+.btn-blue { background: var(--blue-d); box-shadow: 0 5px 0 #004f8a; }   /* 白字 5.5:1 */
+.btn-red { background: #c22419; box-shadow: 0 5px 0 #8f1a12; }   /* 白字 5.9:1 */
+.btn-orange { background: #b35c00; box-shadow: 0 5px 0 #8a4500; }   /* 白字 4.7:1（原 --orange 仅 2.1:1） */
 .btn:not(:disabled):hover { filter: brightness(1.12); }
-.btn.small { font-size: 13px; padding: 7px 14px; }
+.btn.small { font-size: 13px; padding: 9px 14px; min-height: 36px; }
 .btn.big { font-size: 22px; padding: 15px 44px; }
 
 #sort-btns {
@@ -628,6 +638,8 @@ body::after {
   justify-content: center;
   z-index: 100;
   animation: fadeIn .25s;
+  overflow-y: auto;   /* 矮屏/横屏时弹层可滚，不再被裁顶 */
+  padding: calc(10px + env(safe-area-inset-top, 0px)) calc(10px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));
 }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
 .hidden { display: none !important; }
@@ -669,8 +681,10 @@ body::after {
   border-radius: 16px;
   border: 3px solid #3a5a62;
   padding: 20px 24px;
-  min-width: 620px;
+  min-width: min(620px, 94vw);
   max-width: 760px;
+  max-height: 94dvh;
+  overflow-y: auto;
   box-shadow: 0 10px 0 rgba(0,0,0,.4);
 }
 .shop-header {
@@ -704,7 +718,7 @@ body::after {
   font-size: 17px;
   text-shadow: 1px 2px 0 rgba(0,0,0,.5);
 }
-.buy-btn { font-size: 13px; padding: 6px 18px; }
+.buy-btn { font-size: 13px; padding: 10px 18px; min-height: 40px; }
 .shop-item.sold { opacity: .35; pointer-events: none; }
 .shop-footer {
   display: flex;
@@ -1049,7 +1063,8 @@ body::after {
 .j-move {
   position: absolute;
   top: 2px;
-  width: 20px; height: 20px;
+  width: 28px; height: 28px;   /* 移动端可用下限（卡宽允许的最大值） */
+  min-width: 28px; min-height: 28px;
   border: none;
   border-radius: 6px;
   background: rgba(0,0,0,.55);
@@ -1063,7 +1078,8 @@ body::after {
 }
 .j-left { left: 2px; }
 .j-right { right: 2px; }
-.joker:hover .j-move { opacity: 1; }
+.joker:hover .j-move, .joker:focus-within .j-move { opacity: 1; }
+.j-move:focus-visible { opacity: 1; outline: 3px solid #f7d774; outline-offset: 1px; }
 .j-move:hover { background: rgba(0,110,190,.85); }
 @media (hover: none) { .j-move { opacity: .7; } }
 
@@ -1184,7 +1200,7 @@ body::after {
 .rh-row:nth-child(odd) { background: rgba(0,0,0,.2); }
 .rh-date { color: rgba(255,255,255,.55); }
 .rh-seed { color: rgba(255,255,255,.45); font-family: monospace; }
-.rh-replay { padding: 2px 10px; font-size: 12px; }
+.rh-replay { padding: 4px 10px; font-size: 12px; min-height: 24px; }
 .rh-empty { justify-content: center; color: rgba(255,255,255,.4); }
 
 /* ===== 竖屏 / 窄屏手机 ===== */
@@ -1213,7 +1229,7 @@ body::after {
   .overlay-title { font-size: 22px; margin-bottom: 12px; }
   .planet-card { width: 84px; height: 112px; }
   .planet-card .p-desc { font-size: 9px; }
-  .buy-btn { font-size: 11px; padding: 5px 12px; }
+  .buy-btn { font-size: 11px; padding: 9px 12px; min-height: 38px; }
   #shop-items { gap: 8px; }
   .total-burst .tb-total { font-size: 30px; }
   .dv-card { min-width: 20px; height: 26px; font-size: 11px; }
@@ -1352,7 +1368,8 @@ body::after {
   background: rgba(0,0,0,.3);
   color: #fff;
   border-radius: 9px;
-  padding: 5px 10px;
+  padding: 10px;
+  min-height: 38px;
   font-size: 12px;
   cursor: pointer;
   font-family: inherit;
@@ -1422,7 +1439,8 @@ button, .card, .joker, .consumable, .blind-option, .mode-chip, .so-joker, .dv-ca
 /* iOS 长按卡牌不弹出系统菜单 */
 .card, .joker, .consumable { -webkit-touch-callout: none; }
 /* 键盘聚焦可见（鼠标/触摸不显示焦点框） */
-.card:focus-visible, .joker:focus-visible, .consumable:focus-visible {
+.card:focus-visible, .joker:focus-visible, .consumable:focus-visible,
+button:focus-visible, a:focus-visible {
   outline: 3px solid #f7d774;
   outline-offset: 2px;
 }
@@ -1438,4 +1456,23 @@ html, body { overscroll-behavior-y: none; }
     padding-right: env(safe-area-inset-right);
     padding-bottom: env(safe-area-inset-bottom);
   }
+}
+
+/* ===== 矮屏 / 横屏紧凑档（高度断点） ===== */
+@media (max-height: 640px) {
+  :root { --card-w: 76px; --card-h: 106px; }
+  #joker-row { height: 124px; }
+  .joker, .empty-slot { height: 104px; }
+  .consumable, .consumable-slot { height: 96px; }
+  #play-area { min-height: 104px; }
+  #hand { height: 128px; }
+  .hand-panel { min-height: 64px; }
+  #sidebar { gap: 6px; padding: 8px; }
+  #sidebar .panel { padding: 6px 8px; }
+  .round-score { font-size: 24px; }
+  .blind-target { font-size: 21px; }
+  .money { font-size: 24px; }
+  #controls { padding: 4px 0 2px; }
+  #controls .btn { padding: 9px 26px; font-size: 16px; }
+  .overlay-title { font-size: 24px; margin-bottom: 12px; }
 }

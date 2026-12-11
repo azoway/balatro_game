@@ -9,9 +9,9 @@
   ],
   "maxAnteShare": 0.28700000000000003,
   "generatedWith": {
-    "runs": 150,
-    "winRate": 0.34,
-    "avgDeathAnte": 7.14,
-    "maxAnteShare": 0.187
+    "runs": 500,
+    "winRate": 0.322,
+    "avgDeathAnte": 7.22,
+    "maxAnteShare": 0.178
   }
 }

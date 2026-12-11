@@ -37,6 +37,7 @@ function showDeckSelect(seed) {
     MODES.forEach(m => {
       const chip = document.createElement("button");
       chip.className = "mode-chip" + (m.id === _pendingMode ? " mode-on" : "");
+      chip.setAttribute("aria-pressed", String(m.id === _pendingMode));
       chip.innerHTML = `${m.icon} ${L(m.name)}<small>${L(m.desc)}</small>`;
       chip.onclick = () => { _pendingMode = m.id; renderModes(); };
       mbox.appendChild(chip);
@@ -60,6 +61,7 @@ function showDeckSelect(seed) {
     box.appendChild(wrap);
   });
   $("deck-select").classList.remove("hidden");
+  $("deck-options")?.querySelector?.("button")?.focus?.({ preventScroll: true });
 }
 
 $("play-btn").onclick = playHand;
@@ -128,11 +130,16 @@ $("deck-cancel-btn").onclick = closeDeckSelect;
 /* BGM 独立开关（M 键静音仍是总开关） */
 const musicBtnText = () => S(AudioFX.musicEnabled() ? "music_btn_on" : "music_btn_off");
 $("music-btn").textContent = musicBtnText();
+$("music-btn").setAttribute("aria-label", S("music_btn_on"));
 $("music-btn").onclick = () => {
   AudioFX.toggleMusic();
-  AudioFX.startMusic();
   $("music-btn").textContent = musicBtnText();
+  $("music-btn").setAttribute("aria-label", musicBtnText());
 };
+document.addEventListener?.("visibilitychange", () => {
+  if (document.hidden) AudioFX.stopMusic();
+  else AudioFX.startMusic();
+});
 
 $("lang-btn").textContent = LANG === "zh" ? "English" : "中文";
 $("lang-btn").onclick = () => {
@@ -212,9 +219,9 @@ document.addEventListener("click", e => {
 /* 计分中点击任意处 → 4 倍速快进；触屏点空白处收起 tooltip；首次交互启动 BGM */
 document.addEventListener("pointerdown", e => {
   AudioFX.startMusic();
-  if (G.scoring && G.speed === 1) {
-    G.speed = 4;
-    flashMessage(S("accelerate"));
+  if (G.scoring) {
+    G.speed = G.speed === 4 ? 1 : 4;   // 再点一次切回正常速（对当前睡眠段在下一段生效）
+    if (G.speed === 4) flashMessage(S("accelerate"));
   }
   if (NO_HOVER && !/** @type {any} */ (e.target)?.closest?.(".joker, .consumable")) hideTooltip();
 });
@@ -227,8 +234,31 @@ document.addEventListener("pointerdown", e => {
    任意     M 静音 / Esc 关闭弹层
    信息弹层打开时只放行 M 与 Esc，游戏快捷键不穿透到底下界面 */
 const INFO_OVERLAYS = ["run-info", "deck-view", "collection", "deck-select", "help"];
+const MODAL_OVERLAYS = ["shop", "pack-open", "cashout", "end-screen", "deck-select"];
 document.addEventListener("keydown", e => {
   if (e.repeat) return;
+  /* 焦点在原生按钮/链接/表单控件上时，Enter 交给浏览器默认激活本控件——
+     否则全局快捷键与按钮 click 双触发（聚焦排序钮按 Enter 会误出牌） */
+  if (e.key === "Enter") {
+    const t = /** @type {any} */ (e.target);
+    if (t && t !== document.body && typeof t.closest === "function" &&
+        t.closest("button, a, input, select, textarea") && !t.closest(".card, .joker, .consumable")) return;
+  }
+  /* 真模态弹层 Tab 焦点陷阱：焦点只在当前弹层内循环（背景内容不可达） */
+  if (e.key === "Tab") {
+    const openModal = MODAL_OVERLAYS.map(id => $(id)).find(el => el && !el.classList.contains("hidden"));
+    if (openModal) {
+      const f = [...openModal.querySelectorAll('button:not([disabled]), [tabindex="0"], a[href], input:not([disabled])')]
+        .filter(el => el.offsetParent !== null || el === document.activeElement);
+      if (f.length) {
+        const first = f[0], last = f[f.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus?.(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus?.(); }
+        else if (!openModal.contains(document.activeElement)) { e.preventDefault(); first.focus?.(); }
+      }
+      return;
+    }
+  }
   const k = e.key.toLowerCase();
   if (k === "m") {
     const muted = AudioFX.toggleMute();
@@ -239,7 +269,7 @@ document.addEventListener("keydown", e => {
   if (e.key === "Escape") {
     ["run-info", "deck-view", "collection", "help"].forEach(id => $(id).classList.add("hidden"));
     closeDeckSelect();
-    if (G.pendingPack) { skipPack(); $("pack-open").classList.add("hidden"); saveGame(); }
+    if (G.pendingPack) { skipPack(); $("pack-open").classList.add("hidden"); saveGame(); if (G.state === "shop") $("next-round-btn")?.focus?.({ preventScroll: true }); }
     else if (G.state === "playing" && !G.scoring && G.selected.size) { G.selected.clear(); render(); }
     return;
   }
@@ -248,7 +278,7 @@ document.addEventListener("keydown", e => {
   // 卡包 3 选 1
   if (G.pendingPack) {
     if (/^[1-3]$/.test(k)) pickPack(+k - 1);
-    else if (k === "x") { skipPack(); $("pack-open").classList.add("hidden"); saveGame(); }
+    else if (k === "x") { skipPack(); $("pack-open").classList.add("hidden"); saveGame(); if (G.state === "shop") $("next-round-btn")?.focus?.({ preventScroll: true }); }
     return;
   }
   if (G.state === "blind-select") {
@@ -282,7 +312,12 @@ document.addEventListener("keydown", e => {
 if (typeof navigator !== "undefined") navigator.storage?.persist?.().catch?.(() => {});
 /* 最近 5 条 JS 错误记入 localStorage，随「导出进度」附带——玩家反馈问题时自带现场 */
 const ERR_KEY = "joker_errors_v1";
+let _lastErrFlash = 0;
 function logError(msg) {
+  if (Date.now() - _lastErrFlash > 5000) {   // 内部错误至少让玩家感知一次（节流防刷屏）
+    _lastErrFlash = Date.now();
+    try { flashMessage(S("error_notice")); } catch (e) { /* 忽略 */ }
+  }
   try {
     const list = JSON.parse(localStorage.getItem(ERR_KEY)) || [];
     list.unshift({ d: new Date().toISOString().slice(0, 19), v: GAME_VERSION, m: String(msg || "?").slice(0, 200) });
@@ -307,7 +342,10 @@ if (typeof navigator !== "undefined" && "serviceWorker" in navigator &&
       nw?.addEventListener?.("statechange", () => {
         if (nw.state === "installed" && navigator.serviceWorker.controller) {
           const el = flashMessage(S("update_ready"), "update-toast", 12000);
+          el.setAttribute?.("role", "button");
+          el.setAttribute?.("tabindex", "0");
           el.onclick = () => location.reload();
+          el.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); location.reload(); } };
         }
       });
     });

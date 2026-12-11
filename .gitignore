@@ -6,3 +6,5 @@
 Thumbs.db
 node_modules/
 .eslintcache
+__pycache__/
+test-failure.png

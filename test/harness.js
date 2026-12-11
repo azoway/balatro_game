@@ -81,6 +81,7 @@ function makeBot(api, tier = "standard") {
   const { G, RANK_VAL, JOKER_BY_ID, playHand, discard, startBlind, buyItem,
     useConsumable, choosePackOption, skipPack, newGameState, pickBoss, sellJoker } = api;
   const byRankDesc = (a, b) => RANK_VAL[b.rank] - RANK_VAL[a.rank];
+  const hasOn = id => G.jokers.some(j => j.id === id && j.uid !== G.disabledJokerUid);   // 与引擎一致的禁用语义
   const RARITY_W = { common: 1, uncommon: 2, rare: 3, legendary: 4 };
   const SUIT_TAROT = { sun: "♥", star: "♦", moon: "♣", world: "♠" };
   /* ×倍率 生效在结算末端收益最大——expert 把它们排到右边 */
@@ -175,15 +176,15 @@ function makeBot(api, tier = "standard") {
   function cardKeepValue(card, hand) {
     const rankN = hand.filter(c => c.rank === card.rank).length;
     const suitN = hand.filter(c => c.suit === card.suit).length;
-    const maxGap = G.jokers.some(j => j.id === "shortcut") ? 2 : 1;
+    const maxGap = hasOn("shortcut") ? 2 : 1;
     const near = hand.filter(c => c !== card && Math.abs(RANK_VAL[c.rank] - RANK_VAL[card.rank]) <= maxGap).length;
     let v = (rankN - 1) * 12 + (suitN - 1) * 2 + near * 3 + RANK_VAL[card.rank] / 10;
     if (card.enh === "steel") v += 12;
     else if (card.enh === "gold") v += 8;
     else if (card.enh) v += 5;
-    if (card.rank === "K" && G.jokers.some(j => j.id === "baron")) v += 24;
-    if (card.rank === "Q" && G.jokers.some(j => j.id === "shoot_the_moon")) v += 20;
-    if (["J", "Q", "K"].includes(card.rank) && G.jokers.some(j => j.id === "canio")) v -= 12;
+    if (card.rank === "K" && hasOn("baron")) v += 24;
+    if (card.rank === "Q" && hasOn("shoot_the_moon")) v += 20;
+    if (["J", "Q", "K"].includes(card.rank) && hasOn("canio")) v -= 12;
     return v;
   }
 
@@ -212,7 +213,7 @@ function makeBot(api, tier = "standard") {
       .sort((a, b) => cardKeepValue(a, hand) - cardKeepValue(b, hand));
     if (singles.length && singles.length < hand.length) add(singles);
 
-    const maxGap = G.jokers.some(j => j.id === "shortcut") ? 2 : 1;
+    const maxGap = hasOn("shortcut") ? 2 : 1;
     let bestRun = [];
     for (let mask = 1; mask < (1 << hand.length); mask++) {
       const cards = hand.filter((c, i) => mask & (1 << i));
@@ -300,7 +301,7 @@ function makeBot(api, tier = "standard") {
         const have = G.hand.filter(x => x.suit === suit).length;
         const others = G.hand.filter(x => x.suit !== suit);
         const convertible = Math.min(def.targets[1], others.length);
-        const need = G.jokers.some(j => j.id === "four_fingers") ? 4 : 5;
+        const need = hasOn("four_fingers") ? 4 : 5;
         if (have >= need - convertible && have < need && others.length) {
           G.selected.clear();
           others.sort(byRankDesc).slice(0, need - have).forEach(x => G.selected.add(x.id));
@@ -466,7 +467,7 @@ function makeBot(api, tier = "standard") {
       }
     }
     // expert: 只在持有闪卡时用超过 $20 储备的闲钱刷新一次，兼顾成长与复利。
-    if (tier === "expert" && G.jokers.some(j => j.id === "flash_card") &&
+    if (tier === "expert" && hasOn("flash_card") &&
         depth < 1 && G.money >= G.rerollCost + 20 &&
         !G.shopStock.some(i => !i.sold && i.kind === "joker" && G.jokers.length < G.maxJokers && G.money >= i.def.cost)) {
       if (api.doReroll()) botShop(depth + 1);

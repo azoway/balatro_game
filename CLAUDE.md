@@ -22,13 +22,13 @@ main.js   → 事件绑定 / 键盘 / PWA 注册 / 启动（必须最后）
 1. **改任何静态资源必须升版本**：`defs.js` 的 `GAME_VERSION` 与 `sw.js` 的 `CACHE = "joker-" + 版本` 必须一致，且相对 git HEAD 资源有改动时 CACHE 必须已升级——`test/test.js` 会拦截
 2. **i18n**：所有玩家可见文案走 `S("key")` 或 `data-i18n`，键必须在 `i18n.js` 且中英齐全——有覆盖测试
 3. **新增小丑牌**必须在 `test/test.js` 的触发审计 `SCEN` 表里加"目标场景真正生效"的断言（规则改写/成长类进 `AUDIT_EXEMPT` 并写单测）
-4. **存档加字段**：`saveGame` 的 `v` 升版本 + `loadGame` 用 `??` 给默认值 + 加旧档迁移测试（现 v8，已有 v2-v7 用例；v6 起商店货架、v7 起结算屏与出牌意图、v8 起每日/每周挑战标志随档保存）
+4. **存档加字段**：`saveGame` 的 `v` 升版本 + `loadGame` 用 `??` 给默认值 + 加旧档迁移测试（现 v9，已有 v2-v8 迁移用例；v6 起商店货架、v7 起结算屏与出牌意图、v8 起每日/每周挑战标志、v9 起 uid 计数器随档保存）
 5. **改数值先跑仿真**：见下方平衡流程；`balance.js check` 越出基线容差带会报错
 
 ## 测试（三层）
 
 ```bash
-node test/test.js          # 全量回归（~422 断言 + 3 局整局模拟，约 1 分钟）
+node test/test.js          # 全量回归（断言数以运行时输出为准 + 3 局整局模拟，约 1 分钟量级）
 node test/test.js --fast   # 秒级：快进时钟 + 跳过整局模拟（日常迭代用，提交前跑全量）
 python3 test/e2e.py        # 浏览器 E2E 23 项（需 playwright + chromium-headless-shell；macOS 上用 python3.13；可用 PW_CHROMIUM 指定系统浏览器）
 ```
@@ -46,7 +46,7 @@ push 后 GitHub Actions（`.github/workflows/test.yml`）自动跑全量回归 +
 ```bash
 node test/balance.js report --runs=500 [--mode=quick|boss_rush] [--bot=novice|expert]
 node test/balance.js compare --ante-b=100,300,...   # 同种子配对 A/B
-node test/balance.js jokers --runs=300              # 单卡边际底注增益（约 22 分钟）
+node test/balance.js jokers --runs=300              # 单卡边际底注增益完整实验口径（快速口径 --runs=40，耗时视机器）
 node test/balance.js check [--update]               # 基线守护（test/balance-baseline.json）
 ```
 

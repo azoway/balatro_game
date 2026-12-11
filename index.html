@@ -3,6 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<!-- 纵深防御：纯静态零外链，脚本/样式只许同源（style-src 放行内联样式属性，彩带用 style.cssText） -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <title>小丑牌 · JOKER</title>
 <meta name="theme-color" content="#0a1a16">
 <link rel="manifest" href="manifest.json">
@@ -83,7 +85,7 @@
     <button class="small-btn" id="weekly-btn" data-i18n="weekly_btn">每周挑战</button>
     <button class="small-btn" id="music-btn">🎵</button>
     <button class="small-btn" id="lang-btn">English</button>
-    <div class="hotkeys seed-line" id="seed-line" title="点击输入自定义种子">种子 -</div>
+    <button type="button" class="hotkeys seed-line" id="seed-line" title="点击输入自定义种子">种子 -</button>
     <div class="hotkeys" data-i18n="hotkeys">快捷键: 1-9选牌 · Enter出牌 · X弃牌 · R/S排序 · M静音 · 计分中点击加速</div>
     <div class="hotkeys" id="version-line"></div>
   </aside>
@@ -105,7 +107,7 @@
 
     <div id="hand-area">
       <div id="hand"></div>
-      <div id="deck-info" title="点击查看牌库"><span data-i18n="deck_label">牌库</span> <span id="deck-count">44/52</span></div>
+      <button type="button" id="deck-info" title="点击查看牌库"><span data-i18n="deck_label">牌库</span> <span id="deck-count">44/52</span></button>
     </div>
 
     <div id="controls">
@@ -120,7 +122,7 @@
   </main>
 
   <!-- ===== 盲注选择 ===== -->
-  <div class="overlay" id="blind-select">
+  <div class="overlay hidden" id="blind-select">
     <div class="overlay-title" data-i18n="blind_select_title">选择盲注</div>
     <div id="blind-options"></div>
   </div>
@@ -243,7 +245,7 @@
     </div>
   </div>
 
-  <div id="tooltip" class="hidden"></div>
+  <div id="tooltip" class="hidden" role="tooltip"></div>
 </div>
 </body>
 </html>

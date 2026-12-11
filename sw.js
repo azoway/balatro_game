@@ -1,16 +1,17 @@
 // @ts-nocheck —— SW 全局(self/skipWaiting)不在 DOM lib 里，本文件跳过类型检查
 /* 小丑牌 · JOKER — Service Worker
    网络优先 + 弱网 3 秒回退缓存：在线拿最新版，弱网/离线秒开。 */
-const CACHE = "joker-1.4.4";
+const CACHE = "joker-1.5.0";
 const ASSETS = [
   "./", "./index.html", "./style.css",
   "./i18n.js", "./defs.js", "./engine.js", "./audio.js", "./ui.js", "./main.js",
-  "./manifest.json", "./icon.svg", "./apple-touch-icon.png", "./icon-maskable.png",
+  "./manifest.json", "./icon.svg", "./apple-touch-icon.png", "./icon-maskable.png", "./icon-192.png",
 ];
 
 self.addEventListener("install", e => {
   e.waitUntil(
     caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting())
+      .catch(err => { console.warn("SW install failed:", err); throw err; })   // addAll 原子失败留痕，不静默装不上
   );
 });
 
@@ -24,13 +25,16 @@ self.addEventListener("activate", e => {
 
 self.addEventListener("fetch", e => {
   if (e.request.method !== "GET") return;
+  const reqUrl = new globalThis.URL(e.request.url);
+  if (reqUrl.origin !== self.location.origin) return;   // 只缓存同源静态资源，避免任意 URL 膨胀缓存键
+  const cacheable = /\.(js|css|html|png|svg|json)$/.test(reqUrl.pathname) || reqUrl.pathname.endsWith("/");
   // 导航请求（含 ?seed=… 分享深链）统一按壳页面 "./" 缓存与匹配：离线也能打开分享链接，
   // 且不会为每个不同 query 的 URL 落一份冗余缓存
   const key = e.request.mode === "navigate" ? "./" : e.request;
   // 网络优先；弱网 3 秒未响应先回缓存秒开（网络照常在后台完成并刷新缓存供下次用）
   let cacheWrite = Promise.resolve();
   const network = fetch(e.request).then(res => {
-    if (res.ok) {   // 404/500 等失败响应不写缓存，避免污染离线兜底
+    if (res.ok && cacheable) {   // 404/500 等失败响应不写缓存，避免污染离线兜底
       const copy = res.clone();
       cacheWrite = caches.open(CACHE).then(c => c.put(key, copy)).catch(() => {});
     }
