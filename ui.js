@@ -39,7 +39,7 @@ function showBlindSelect() {
     const isBoss = i === 2;
     const rush = G.mode === "boss_rush";   // Boss Rush: 每个盲注开打时才随机 Boss，预览为未知
     el.innerHTML = `
-      <div class="bo-name ${m.cls}" style="background:${["#006bb8", "#d07f1d", "#7a1fa0"][i]}">${isBoss ? (rush ? "👹 ???" : G.boss.icon + " " + L(G.boss.name)) : L(m.name)}</div>
+      <div class="bo-name ${m.cls}" style="background:${["#006bb8", "#b35c00", "#7a1fa0"][i]}">${isBoss ? (rush ? "👹 ???" : G.boss.icon + " " + L(G.boss.name)) : L(m.name)}</div>
       <div class="bo-chip">${rush ? "👹" : isBoss ? G.boss.icon : (i === 0 ? "🔵" : "🟠")}</div>
       <div class="bo-target">${rush && isBoss ? "???" : fmt(blindTarget(i))}</div>
       <div class="bo-reward">${S("reward_word")} ${"$".repeat(blindReward(i))}</div>
