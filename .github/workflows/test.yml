@@ -43,13 +43,14 @@ jobs:
         run: npx --yes eslint@9.17.0 .
 
   e2e:
-    runs-on: ubuntu-latest
+    # 钉 24.04：playwright 1.58 不支持 ubuntu-26.04 的 runner 镜像（2026-12 实测）；升级 playwright 时同步放开
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"   # 精确 patch 会随 runner 镜像下架（3.12.8 在 Ubuntu 26.04 上已无），只钉小版本
+          python-version: "3.12.8"
       - name: 缓存 Playwright 浏览器
         uses: actions/cache@v4
         with:
