@@ -9,6 +9,8 @@
 const $ = id => document.getElementById(id);
 /* HTML 转义：innerHTML 拼接用户可控文本（导入的历史记录等）时必须过一遍 */
 const esc = s => String(s).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+/* 选择器插值转义：导入档的 id/uid 未必是纯标识符，原样拼进 [data-x="..."] 可抛 SyntaxError 中断选牌/计分 */
+const cssEsc = v => { const C = typeof window !== "undefined" ? window.CSS : undefined; return C?.escape ? C.escape(String(v)) : String(v).replace(/["\\\[\]]/g, "\\$&"); };
 /* 计分期间点击屏幕可 4 倍速快进（G.speed） */
 const sleep = ms => new Promise(r => setTimeout(r, ms / (G.speed || 1)));
 /* 大数显示：无尽模式后期分数可达 1e12+ */
@@ -56,6 +58,7 @@ function showBlindSelect() {
     b.onclick = () => skipBlind());
   $("blind-select").classList.remove("hidden");
   $("shop").classList.add("hidden");
+  box.querySelector?.("button[data-i]")?.focus?.({ preventScroll: true });
 }
 
 /* 跳过盲注 → 随机标签奖励（放弃奖励金/商店，换一个小补偿）
@@ -126,8 +129,8 @@ function toggleSelect(card) {
   else if (G.selected.size < 5) { G.selected.add(card.id); AudioFX.select(); }
   else return;
   // 增量更新：只切换这张牌的选中态，不重建整个手牌 DOM
-  const el = $("hand").querySelector?.(`[data-cid="${card.id}"]`);
-  if (el) el.classList.toggle("selected", G.selected.has(card.id));
+  const el = $("hand").querySelector?.(`[data-cid="${cssEsc(card.id)}"]`);
+  if (el) { el.classList.toggle("selected", G.selected.has(card.id)); el.setAttribute?.("aria-pressed", String(G.selected.has(card.id))); }
   renderPreview();
 }
 
@@ -160,7 +163,7 @@ async function playHand() {
   playArea.innerHTML = "";
   const cardEls = new Map();
   for (const c of cards) {
-    const el = makeCardEl(c);
+    const el = makeCardEl(c, false);
     if (isDebuffed(c)) el.classList.add("debuffed");
     playArea.appendChild(el);
     cardEls.set(c.id, el);
@@ -208,7 +211,7 @@ async function playHand() {
         await sleep(260);
       } else if (step.kind === "held" || step.kind === "heldJoker") {
         // 手中牌触发：钢铁牌 或 持有类小丑（男爵/射月）
-        const el = $("hand").querySelector?.(`[data-cid="${step.card.id}"]`);
+        const el = $("hand").querySelector?.(`[data-cid="${cssEsc(step.card.id)}"]`);
         if (el) {
           el.classList.add("scoring");
           const r = step.effect || { xmult: step.xmult };
@@ -216,7 +219,7 @@ async function playHand() {
           setTimeout(() => el.classList.remove("scoring"), 420);
         }
         if (step.kind === "heldJoker") {
-          const jokerEl = document.querySelector(`[data-jid="${step.joker.uid}"]`);
+          const jokerEl = document.querySelector(`[data-jid="${cssEsc(step.joker.uid)}"]`);
           if (jokerEl) {
             jokerEl.classList.add("triggered");
             setTimeout(() => jokerEl.classList.remove("triggered"), 420);
@@ -239,13 +242,13 @@ async function playHand() {
       $("game").classList.add("shake");
       setTimeout(() => $("game").classList.remove("shake"), 400);
     }
-    await countUp(G.roundScore, G.roundScore + sc.total, 600);
+    await countUp(G.roundScore, G.roundScore + sc.total, 600, run);
   }
   if (run !== G.runId) return;
   G.roundScore += sc.total;
 
   // 成长类小丑钩子（绿色小丑 / 坐公交 / 冰淇淋…），可返回 "destroy"
-  const melted = G.jokers.filter(j => {
+  const melted = activeJokers().filter(j => {
     const def = JOKER_BY_ID.get(j.id);
     return def?.onPlay && def.onPlay(sc.ctx, G, j) === "destroy";
   });
@@ -270,7 +273,7 @@ async function playHand() {
       hooked.push(...G.hand.splice(idx, 1));
     }
     // 与主动弃牌一致，触发小丑牌 onDiscard
-    for (const j of G.jokers) {
+    for (const j of activeJokers()) {
       const def = JOKER_BY_ID.get(j.id);
       if (def?.onDiscard) def.onDiscard(hooked, G, j);
     }
@@ -301,7 +304,7 @@ async function playHand() {
 }
 
 async function animateJokerStep(step) {
-  const jokerEl = document.querySelector(`[data-jid="${step.joker.uid}"]`);
+  const jokerEl = document.querySelector(`[data-jid="${cssEsc(step.joker.uid)}"]`);
   if (jokerEl) {
     jokerEl.classList.add("triggered");
     setTimeout(() => jokerEl.classList.remove("triggered"), 420);
@@ -324,12 +327,13 @@ function setCalc(chips, mult, bump) {
   }
 }
 
-async function countUp(from, to, dur) {
+async function countUp(from, to, dur, run = G.runId) {
   const el = $("round-score");
   dur = dur / (G.speed || 1);
   const start = performance.now();
   return new Promise(res => {
     function step(t) {
+      if (run !== G.runId) { res(); return; }   // 换局后旧动画不得覆写新局分数
       const p = Math.min(1, (t - start) / dur);
       const v = Math.floor(from + (to - from) * (1 - Math.pow(1 - p, 3)));
       el.textContent = fmt(v);
@@ -419,8 +423,9 @@ function checkDeadEnd() {
   if (!cantPlay) return false;
   G._deadEnd = true;
   flashMessage(S("dead_end"));
+  const runAtArm = G.runId;
   setTimeout(() => {
-    if (!G._deadEnd || G.state !== "playing") return;   // 期间开了新局则作废
+    if (runAtArm !== G.runId || !G._deadEnd || G.state !== "playing") return;   // 期间开了新局则作废（代际令牌而非仅标志）
     G._deadEnd = false;
     if (G.roundScore >= G.target) winRound();
     else gameOver(false);
@@ -435,7 +440,7 @@ function discard() {
   G.discardsLeft--;
   G.roundDiscards = (G.roundDiscards || 0) + 1;
   AudioFX.discard();
-  for (const j of G.jokers) {
+  for (const j of activeJokers()) {
     const def = JOKER_BY_ID.get(j.id);
     if (def?.onDiscard) def.onDiscard(cards, G, j);
   }
@@ -479,6 +484,7 @@ async function winRound() {
   render();
   await sleep(600);
   if (run !== G.runId) return;
+  try {
   const m = BLIND_META[G.blindIndex];
   const reward = blindReward(G.blindIndex);
   const lines = [];
@@ -501,12 +507,12 @@ async function winRound() {
     lines.push([S("gold_cards_line", goldCards.length), `$${v}`]);
     earn += v;
   }
-  for (const j of G.jokers) {
+  for (const j of activeJokers()) {
     const def = JOKER_BY_ID.get(j.id);
     if (def?.money) { const v = def.money(G, j); lines.push([`${def.icon} ${L(def.name)}`, `$${v}`]); earn += v; }
   }
   // 先收集再删除，避免遍历中修改数组
-  const destroyed = G.jokers.filter(j => {
+  const destroyed = activeJokers().filter(j => {
     const def = JOKER_BY_ID.get(j.id);
     return def?.roundEnd && def.roundEnd(G, j) === "destroy";
   });
@@ -518,6 +524,11 @@ async function winRound() {
   G._cashout = { earn, lines };
   renderCashout();
   saveGame();   // v7: 结算屏随档保存，刷新后可恢复待收取奖励
+  } catch (e) {
+    // 结算回调抛错不得让玩家卡死在 roundwon：落一屏最小结算并存档，至少可收取并推进
+    if (run !== G.runId) return;
+    try { G._cashout = G._cashout || { earn: 0, lines: [] }; renderCashout(); saveGame(); } catch { /* 状态已坏，保证不二次抛错 */ }
+  }
 }
 
 /* 结算屏渲染（winRound 与读档恢复共用） */
@@ -529,6 +540,7 @@ function renderCashout() {
   $("cashout-btn").textContent = `${S("cashout_collect")} $${earn}`;
   $("cashout-btn").onclick = collectCashout;
   $("cashout").classList.remove("hidden");
+  $("cashout-btn")?.focus?.({ preventScroll: true });
 }
 
 /* 收取奖励并推进盲注/底注 */
@@ -555,7 +567,7 @@ function collectCashout() {
 function openShop() {
   G.state = "shop";
   // onShopEnter 钩子（佩尔科复制消耗品），返回本地化消息则提示；随后存档避免刷新丢失
-  for (const j of G.jokers) {
+  for (const j of activeJokers()) {
     const def = JOKER_BY_ID.get(j.id);
     const msg = def?.onShopEnter && def.onShopEnter(G, j);
     if (msg) flashMessage(msg);
@@ -566,6 +578,7 @@ function openShop() {
   $("shop").classList.remove("hidden");
   render();
   saveGame();
+  $("next-round-btn")?.focus?.({ preventScroll: true });
   tipOnce("shop", "tip_shop");
 }
 
@@ -574,7 +587,7 @@ function doReroll() {
   if (G.freeReroll > 0) G.freeReroll--;
   else if (G.money >= G.rerollCost) { G.money -= G.rerollCost; G.rerollCost += 1; }
   else return false;
-  for (const j of G.jokers) {
+  for (const j of activeJokers()) {
     const def = JOKER_BY_ID.get(j.id);
     if (def?.onReroll) def.onReroll(G, j);
   }
@@ -602,9 +615,10 @@ function restoreShop() {
 function makeShopMiniCard(cls, icon, name, desc) {
   const el = document.createElement("div");
   el.className = "planet-card " + cls;
-  el.innerHTML = `<div class="p-icon">${icon}</div>
-    <div class="p-name">${name}</div>
-    <div class="p-desc">${desc}</div>`;
+  // icon/name 为定义表常量照样过 esc；desc 仅放行结构性的 <br>（星球升级文案）
+  el.innerHTML = `<div class="p-icon">${esc(icon)}</div>
+    <div class="p-name">${esc(name)}</div>
+    <div class="p-desc">${esc(desc).replace(/&lt;br&gt;/g, "<br>")}</div>`;
   return el;
 }
 
@@ -665,8 +679,9 @@ function renderShop() {
       const def = JOKER_BY_ID.get(j.id);
       const el = document.createElement("button");
       el.className = "so-joker";
-      el.innerHTML = `${def.icon} ${L(def.name)} <b>+$${sellValue(def)}</b>`;
+      el.innerHTML = `${esc(def.icon)} ${esc(L(def.name))} <b>+$${sellValue(def)}</b>`;
       el.title = L(def.desc);
+      el.onmouseleave = () => cancelSellConfirm(el);
       el.onclick = () => confirmTwice(el, {
         arm: () => {
           el.dataset.confirm = "1";
@@ -676,7 +691,7 @@ function renderShop() {
         disarm: () => {
           delete el.dataset.confirm;
           el.classList.remove("so-confirm");
-          el.innerHTML = `${def.icon} ${L(def.name)} <b>+$${sellValue(def)}</b>`;
+          el.innerHTML = `${esc(def.icon)} ${esc(L(def.name))} <b>+$${sellValue(def)}</b>`;
         },
         onConfirm: () => sellJoker(j),
       });
@@ -695,11 +710,11 @@ function buyItem(item, price) {
   item.sold = true;
   AudioFX.buy();
   if (item.kind === "joker") {
-    const uid = "j" + Date.now() + Math.random().toString(36).slice(2, 5);
+    const uid = newUid("j");
     G.jokers.push({ id: item.def.id, uid, ed: item.ed || undefined });
     G._popUid = uid;   // 新买的小丑入场动效
   } else if (item.kind === "tarot" || item.kind === "spectral") {
-    G.consumables.push({ id: item.def.id, uid: "t" + Date.now() + Math.random().toString(36).slice(2, 5) });
+    G.consumables.push({ id: item.def.id, uid: newUid("t") });
     if (item.def.targets) tipOnce("tarot", "tip_tarot");
   } else if (item.kind === "pack") {
     openPack(item.def.kind);
@@ -748,6 +763,7 @@ function showPackOverlay() {
     box.appendChild(wrap);
   });
   $("pack-open").classList.remove("hidden");
+  box.querySelector?.("button")?.focus?.({ preventScroll: true });
 }
 
 function pickPack(i) {
@@ -765,7 +781,7 @@ function pickPack(i) {
   $("pack-open").classList.add("hidden");
   saveGame();
   render();
-  if (G.state === "shop") renderShop();
+  if (G.state === "shop") { renderShop(); $("next-round-btn")?.focus?.({ preventScroll: true }); }
 }
 
 function sellJoker(j) {
@@ -829,6 +845,7 @@ function useConsumable(cons) {
   AudioFX.buy();
   flashMessage(`${def.icon} ${L(def.name)}: ${msg}`);
   hideTooltip();
+  if (G.state === "playing") drawToFull();   // 吊人/献祭先补牌再判死：牌库尚有牌时手牌清空不是死局
   checkDeadEnd();   // 吊人/献祭可清空手牌——消耗品是第五条死局路径，与出牌/弃牌同兜底
   saveGame();
   render();
@@ -845,14 +862,17 @@ function makeConsumableEl(cons) {
   el.setAttribute("tabindex", "0");
   el.setAttribute("aria-label", `${L(def.name)} — ${L(def.desc)}`);
   el.onkeydown = e => {
+    if (e.target !== el) return;
     if (e.key !== "Enter" && e.key !== " ") return;
     e.preventDefault(); e.stopPropagation();
     el.click?.();   // 与点击一致：两次确认使用
   };
+  el.onfocus = () => showTarotTipForEl(el, def);
   el.innerHTML = `<div class="c-icon">${def.icon}</div><div class="c-name">${L(def.name)}</div>`;
   el.onmouseenter = e => showTarotTip(e, def);
   el.onmousemove = e => moveTooltip(e);
   el.onmouseleave = () => { hideTooltip(); cancelSellConfirm(el); };
+  el.onblur = () => hideTooltip();
   // 双击确认使用（与小丑牌卖出共用 confirmTwice）
   el.onclick = e => confirmTwice(el, {
     arm: () => {
@@ -893,7 +913,7 @@ function showDeckView() {
       <span class="dv-suit ${red ? "dv-red" : ""}">${s}<small>×${cards.length}</small></span>
       <div class="dv-cards">${cards.map(c =>
         `<span class="dv-card ${red ? "dv-red" : ""}${inDeck && !inDeck.has(c.id) ? " dv-used" : ""}${c.enh ? " dv-enh" : ""}"
-          title="${[c.enh ? L(ENH[c.enh].name) + ": " + L(ENH[c.enh].desc) : "", c.perm ? `+${c.perm} ${S("chips_word")}` : ""].filter(Boolean).join(" · ")}">${c.rank}${c.enh ? `<i>${ENH[c.enh].icon}</i>` : ""}${c.perm ? `<b>+${c.perm}</b>` : ""}</span>`).join("")}
+          title="${esc([c.enh ? L(ENH[c.enh].name) + ": " + L(ENH[c.enh].desc) : "", c.perm ? `+${c.perm} ${S("chips_word")}` : ""].filter(Boolean).join(" · "))}">${esc(c.rank)}${c.enh ? `<i>${ENH[c.enh].icon}</i>` : ""}${c.perm ? `<b>+${c.perm}</b>` : ""}</span>`).join("")}
       </div></div>`;
   }).join("");
   $("deck-view-hint").textContent = G.state === "playing" ? S("deck_hint_playing") : S("deck_hint_all");
@@ -914,7 +934,7 @@ function showCollection() {
     s.games || 0, s.wins || 0, s.bestAnte || 0, fmt(s.bestScore || 0), seen.size, JOKER_DEFS.length)
     + (modeBests ? ` · ${modeBests}` : "");
   const clItem = (d, isSeen) => isSeen
-    ? `<div class="cl-item" title="${L(d.desc)}"><div class="cl-icon">${d.icon}</div><div class="cl-name">${L(d.name)}</div></div>`
+    ? `<div class="cl-item" title="${esc(L(d.desc))}"><div class="cl-icon">${d.icon}</div><div class="cl-name">${esc(L(d.name))}</div></div>`
     : `<div class="cl-item cl-unknown"><div class="cl-icon">❓</div><div class="cl-name">???</div></div>`;
   $("collection-grid").innerHTML = JOKER_DEFS.map(d => clItem(d, seen.has(d.id))).join("");
   // 塔罗+幻灵 / 优惠券分区（商店出现过即收录）
@@ -925,7 +945,7 @@ function showCollection() {
   $("vouchers-col-grid").innerHTML = VOUCHERS.map(d => clItem(d, seenV.has(d.id))).join("");
   const unlocked = new Set(s.achievements || []);
   $("achievements-grid").innerHTML = ACHIEVEMENTS.map(a => `
-    <div class="cl-item ${unlocked.has(a.id) ? "ach-on" : "cl-unknown"}" title="${L(a.desc)}">
+    <div class="cl-item ${unlocked.has(a.id) ? "ach-on" : "cl-unknown"}" title="${esc(L(a.desc))}">
       <div class="cl-icon">${unlocked.has(a.id) ? a.icon : "🔒"}</div>
       <div class="cl-name">${L(a.name)}</div>
     </div>`).join("");
@@ -938,7 +958,7 @@ function showCollection() {
           <span class="rh-date">${esc(h.d)}</span>
           <span>${h.win ? "🏆" : "💀"} ${S("ante_word")} ${esc(h.ante)}${h.endless ? "∞" : ""} · ${deck.icon}${md && md.id !== "normal" ? md.icon : ""}</span>
           <span class="rh-seed">${esc(h.seed)}</span>
-          <button class="small-btn rh-replay" data-seed="${esc(h.seed)}" title="${S("replay_tip")}">↻</button>
+          <button class="small-btn rh-replay" data-seed="${esc(h.seed)}" title="${S("replay_tip")}" aria-label="${esc(S("replay_tip"))}">↻</button>
         </div>`;
       }).join("")
     : `<div class="rh-row rh-empty">—</div>`;
@@ -1014,6 +1034,7 @@ function gameOver(win) {
   $("endless-btn").classList.toggle("hidden", !win);
   $("restore-parked-btn").classList.toggle("hidden", !hasParkedSave());
   $("end-screen").classList.remove("hidden");
+  $("restart-btn")?.focus?.({ preventScroll: true });
 }
 
 /* 分享链接：?seed=xxx&deck=yyy 打开即可复现同一局 */
@@ -1048,14 +1069,17 @@ const PIP_LAYOUTS = {
 const FACE_ART = { J: "⚜️", Q: "👑", K: "♛" };
 const FACE_CHAR = { J: "J", Q: "Q", K: "K" };
 
-function makeCardEl(c) {
+function makeCardEl(c, interactive = true) {
   const el = document.createElement("div");
   const red = c.suit === "♥" || c.suit === "♦";
   el.className = `card ${red ? "red-suit" : "dark-suit"}`;
   el.dataset.cid = c.id;
-  // 键盘/读屏可达：Tab 聚焦，Enter/空格选中（键盘委托见 main.js 的 #hand 监听）
-  el.setAttribute("role", "button");
-  el.setAttribute("tabindex", "0");
+  if (interactive) {
+    // 键盘/读屏可达：Tab 聚焦，Enter/空格选中（键盘委托见 main.js 的 #hand 监听）
+    el.setAttribute("role", "button");
+    el.setAttribute("tabindex", "0");
+    el.setAttribute("aria-pressed", String(G.state === "playing" && G.selected?.has(c.id)));
+  }
   el.setAttribute("aria-label", c.rank + c.suit + (c.enh && ENH[c.enh] ? " " + L(ENH[c.enh].name) : ""));
 
   // rank/suit 经 loadGame 白名单清洗，esc 是纵深防御（文件头的 innerHTML 规矩）
@@ -1065,25 +1089,25 @@ function makeCardEl(c) {
 
   let center;
   if (c.rank === "A") {
-    center = `<div class="ace-area"><div class="ace-pip">${c.suit}</div><div class="ace-ring"></div></div>`;
+    center = `<div class="ace-area"><div class="ace-pip">${esc(c.suit)}</div><div class="ace-ring"></div></div>`;
   } else if (FACE_ART[c.rank]) {
     center = `
       <div class="face-frame">
-        <div class="face-suit ftl">${c.suit}</div>
+        <div class="face-suit ftl">${esc(c.suit)}</div>
         <div class="face-art">${FACE_ART[c.rank]}</div>
         <div class="face-char">${FACE_CHAR[c.rank]}</div>
-        <div class="face-suit fbr">${c.suit}</div>
+        <div class="face-suit fbr">${esc(c.suit)}</div>
       </div>`;
   } else {
     const pips = (PIP_LAYOUTS[c.rank] || []).map(([x, y, inv]) =>
-      `<span class="pip-item${inv ? " inv" : ""}" style="left:${x}%;top:${y}%">${c.suit}</span>`
+      `<span class="pip-item${inv ? " inv" : ""}" style="left:${x}%;top:${y}%">${esc(c.suit)}</span>`
     ).join("");
     center = `<div class="pips">${pips}</div>`;
   }
   let enhMark = "";
   if (c.enh && ENH[c.enh]) {
     el.classList.add(`enh-${c.enh}`);
-    enhMark = `<div class="enh-mark" title="${L(ENH[c.enh].name)}: ${L(ENH[c.enh].desc)}">${ENH[c.enh].icon}</div>`;
+    enhMark = `<div class="enh-mark" title="${esc(L(ENH[c.enh].name))}: ${esc(L(ENH[c.enh].desc))}">${ENH[c.enh].icon}</div>`;
   }
   // 永久成长筹码（徒步者等）
   if (typeof c.perm === "number" && c.perm > 0) enhMark += `<div class="perm-mark" title="+${c.perm} ${S("chips_word")}">+${c.perm}</div>`;
@@ -1099,7 +1123,8 @@ function resetTilt(el) {
   el.style.setProperty("--rx", "0deg");
 }
 function handleTiltMove(e) {
-  if (REDUCED_MOTION) return;
+  if (REDUCED_MOTION || NO_HOVER) return;
+  if (e.pointerType && e.pointerType !== "mouse") return;
   _tiltEvt = e;
   if (!_tiltRaf && typeof requestAnimationFrame === "function")
     _tiltRaf = requestAnimationFrame(applyTilt);
@@ -1107,6 +1132,7 @@ function handleTiltMove(e) {
 function applyTilt() {
   _tiltRaf = 0;
   const e = _tiltEvt;
+  _tiltEvt = null;
   if (!e) return;
   const el = e.target?.closest?.(".card, .joker") || null;
   if (_tiltEl && _tiltEl !== el) { resetTilt(_tiltEl); _tiltEl = null; }
@@ -1164,10 +1190,12 @@ function makeJokerEl(j, isShop = false) {
   el.setAttribute("tabindex", "0");
   el.setAttribute("aria-label", `${L(def.name)} — ${L(def.desc)}`);
   el.onkeydown = e => {
+    if (e.target !== el) return;   // ◀▶ 移动钮的键盘事件不得冒泡成整卡点击（会误武装出售）
     if (e.key !== "Enter" && e.key !== " ") return;
     e.preventDefault(); e.stopPropagation();
     el.click?.();   // 与点击一致：两次确认出售 / 查看说明
   };
+  el.onfocus = () => showTooltipForEl(el, def, isShop, j.ed, j);
   const edBadge = j.ed ? `<div class="ed-tag ed-${j.ed}">${L(EDITIONS[j.ed].name)}</div>` : "";
   if (j.ed) el.classList.add("ed-" + j.ed);
   // 成长型小丑：卡面常显当前成长值
@@ -1176,6 +1204,7 @@ function makeJokerEl(j, isShop = false) {
   el.onmouseenter = e => showTooltip(e, def, isShop, j.ed, j);
   el.onmousemove = e => moveTooltip(e);
   el.onmouseleave = () => { hideTooltip(); cancelSellConfirm(el); };
+  el.onblur = () => hideTooltip();
   // 触屏设备无 hover：点击商店小丑牌显示说明
   if (isShop && NO_HOVER) el.onclick = e => showTooltip(e, def, true, j.ed, j);
   if (!isShop) {
@@ -1198,6 +1227,8 @@ function makeJokerEl(j, isShop = false) {
       b.className = "j-move " + cls;
       b.textContent = String(label);
       b.title = S("move_joker_tip");
+      b.setAttribute("aria-label", `${S("move_joker_tip")} ${label}`);
+      b.onkeydown = e => e.stopPropagation?.();
       b.onclick = e => { e.stopPropagation?.(); moveJoker(j, dir); };
       el.appendChild(b);
     }
@@ -1228,10 +1259,21 @@ function showTarotTip(e, def) {
 }
 function moveTooltip(e) {
   const tt = $("tooltip");
-  const x = Math.min(e.clientX + 16, window.innerWidth - 250);
-  const y = Math.min(e.clientY + 16, window.innerHeight - tt.offsetHeight - 16);
+  const w = tt.offsetWidth || 250;
+  const x = Math.max(8, Math.min(e.clientX + 16, window.innerWidth - w - 8));
+  const y = Math.max(8, Math.min(e.clientY + 16, window.innerHeight - tt.offsetHeight - 16));
   tt.style.left = x + "px"; tt.style.top = y + "px";
 }
+/* 键盘聚焦时在元素旁弹出说明（与 hover 共用同一渲染；坐标取元素矩形） */
+function tooltipEventFor(el) {
+  const r = el.getBoundingClientRect?.() || { left: 8, top: 8, bottom: 40 };
+  return { clientX: r.left, clientY: r.bottom || r.top + 32 };
+}
+function showTooltipForEl(el, def, isShop, ed, inst) {
+  if (REDUCED_MOTION) { /* 焦点仍可读 aria-label，tooltip 仅为视觉补充 */ }
+  showTooltip(tooltipEventFor(el), def, isShop, ed, inst);
+}
+function showTarotTipForEl(el, def) { showTarotTip(tooltipEventFor(el), def); }
 function hideTooltip() { $("tooltip").classList.add("hidden"); }
 
 /* 移开鼠标解除该元素的武装确认（其余解除路径统一走 confirmTwice/disarmConfirm） */
@@ -1305,11 +1347,18 @@ function renderPreview() {
 }
 
 function render() {
+  // 整渲染会销毁聚焦节点：先记住焦点身份，重建后按 data-* 恢复（键盘 Tab 不重启）
+  const ae = /** @type {any} */ (document.activeElement);
+  const focusKey = ae && ae.dataset ? (ae.dataset.cid ? ["cid", ae.dataset.cid] : ae.dataset.jid ? ["jid", ae.dataset.jid] : ae.dataset.uid ? ["uid", ae.dataset.uid] : null) : null;
   renderHand();
   renderJokers();
   renderConsumables();
   renderStats();
   renderPreview();
+  if (focusKey) {
+    const target = /** @type {any} */ (document.querySelector(`[data-${focusKey[0]}="${cssEsc(focusKey[1])}"]`));
+    target?.focus?.({ preventScroll: true });
+  }
 }
 
 /* ---------- 牌型等级弹层 ---------- */

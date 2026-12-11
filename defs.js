@@ -6,7 +6,7 @@
 "use strict";
 
 /* 版本号：与 sw.js 的 CACHE("joker-" + 版本) 保持一致，由测试强制校验 */
-const GAME_VERSION = "1.4.4";
+const GAME_VERSION = "1.5.0";
 
 /* ---------- 扑克常量 ---------- */
 const SUITS = ["♠", "♥", "♣", "♦"];
@@ -79,6 +79,9 @@ const BALANCE = {
   investmentPayout: 15,   // 投资标签击败 Boss 后的兑现额
   immolateMoney: 20,      // 幻灵牌·献祭的奖励金
   immolateFloor: 20,      // 献祭要求的牌库保底张数
+  immolateCount: 5,       // 献祭随机销毁的牌数
+  hermitCap: 20,          // 隐者金钱翻倍的增益上限
+  temperanceCap: 30,      // 节制按小丑售价总和的增益上限
 };
 
 /* ---------- 卡牌增强 ---------- */
@@ -343,7 +346,7 @@ const JOKER_DEFS = [
       if (!g.consumables.length || g.consumables.length >= g.maxConsumables) return null;
       const src = g.consumables[Math.floor(rng() * g.consumables.length)];
       const def = consumableDef(src.id);
-      g.consumables.push({ id: src.id, uid: "t" + Date.now() + Math.random().toString(36).slice(2, 5) });
+      g.consumables.push({ id: src.id, uid: newUid("t") });
       return S("msg_perkeo_copy", `${def.icon} ${L(def.name)}`);
     } },
 
@@ -522,13 +525,13 @@ const enhTarot = (id, zhName, enName, icon, enh) => ({
 const TAROTS = [
   { id: "hermit", icon: "🕯", cost: 4,
     name: { zh: "隐者", en: "The Hermit" },
-    desc: { zh: "金钱翻倍 (最多 +$20)", en: "Double your money (max +$20)" },
-    apply: g => { const v = Math.min(20, Math.max(0, g.money)); g.money += v; return `+$${v}`; } },
+    desc: { zh: `金钱翻倍 (最多 +$${BALANCE.hermitCap})`, en: `Double your money (max +$${BALANCE.hermitCap})` },
+    apply: g => { const v = Math.min(BALANCE.hermitCap, Math.max(0, g.money)); g.money += v; return `+$${v}`; } },
   { id: "temperance", icon: "⚖️", cost: 4,
     name: { zh: "节制", en: "Temperance" },
-    desc: { zh: "获得持有小丑牌总售价 (最多 $30)", en: "Gain total sell value of your Jokers (max $30)" },
+    desc: { zh: `获得持有小丑牌总售价 (最多 $${BALANCE.temperanceCap})`, en: `Gain total sell value of your Jokers (max $${BALANCE.temperanceCap})` },
     apply: g => {
-      const v = Math.min(30, g.jokers.reduce((s, j) => s + sellValue(JOKER_BY_ID.get(j.id)), 0));
+      const v = Math.min(BALANCE.temperanceCap, g.jokers.reduce((s, j) => s + sellValue(JOKER_BY_ID.get(j.id)), 0));
       g.money += v; return `+$${v}`;
     } },
   { id: "empress", icon: "👑", cost: 4,
@@ -622,7 +625,7 @@ const SPECTRALS = [
     applyCards: (cards, g) => {
       const src = g.masterDeck.find(x => x.id === cards[0].id) || cards[0];
       for (let k = 0; k < 2; k++) {
-        g.masterDeck.push({ ...src, id: "c" + Date.now() + Math.random().toString(36).slice(2, 5) });
+        g.masterDeck.push({ ...src, id: newUid("c") });
       }
       return S("msg_copied", cards[0].rank + cards[0].suit);
     } },
@@ -638,15 +641,15 @@ const SPECTRALS = [
       const pool = legendaryPool(g);
       if (!pool.length) return null;   // canUse 之外的直调兜底（不消耗）
       const def = rnd(pool);
-      g.jokers.push({ id: def.id, uid: "j" + Date.now() + Math.random().toString(36).slice(2, 5) });
+      g.jokers.push({ id: def.id, uid: newUid("j") });
       return `${def.icon} ${L(def.name)}`;
     } },
   { id: "immolate", icon: "🔥", cost: 5, spectral: true,
     name: { zh: "献祭", en: "Immolate" },
-    desc: { zh: `随机销毁牌库 5 张牌，获得 $${BALANCE.immolateMoney}`, en: `Destroy 5 random cards in your deck, gain $${BALANCE.immolateMoney}` },
+    desc: { zh: `随机销毁牌库 ${BALANCE.immolateCount} 张牌，获得 $${BALANCE.immolateMoney}`, en: `Destroy ${BALANCE.immolateCount} random cards in your deck, gain $${BALANCE.immolateMoney}` },
     apply: g => {
       if (g.masterDeck.length <= BALANCE.immolateFloor) return null;   // 保底牌库
-      for (let k = 0; k < 5 && g.masterDeck.length; k++) {
+      for (let k = 0; k < BALANCE.immolateCount && g.masterDeck.length; k++) {
         const idx = Math.floor(rng() * g.masterDeck.length);
         const [gone] = g.masterDeck.splice(idx, 1);
         g.deck = g.deck.filter(x => x.id !== gone.id);
@@ -771,7 +774,7 @@ const SKIP_TAGS = [
       if (g.jokers.length >= g.maxJokers) { g.money += BALANCE.tagJokerFull; return "+$" + BALANCE.tagJokerFull; }
       const pool = JOKER_DEFS.filter(d => d.rarity === "common" && !g.jokers.some(j => j.id === d.id));
       const def = rnd(pool);
-      g.jokers.push({ id: def.id, uid: "j" + Date.now() + Math.random().toString(36).slice(2, 5) });
+      g.jokers.push({ id: def.id, uid: newUid("j") });
       return `${def.icon} ${L(def.name)}`;
     } },
   { id: "voucher_tag", icon: "🏷",

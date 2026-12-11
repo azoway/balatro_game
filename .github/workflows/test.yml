@@ -2,6 +2,9 @@
 name: test
 on: [push, pull_request]
 
+permissions:
+  contents: read   # CI 只读仓库，token 最小化
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   # 只取消 PR 的重复 run；push 的 run 永不取消——CACHE 升级守护依赖每个推送区间
@@ -11,39 +14,59 @@ concurrency:
 jobs:
   regression:
     runs-on: ubuntu-latest
+    timeout-minutes: 20   # 挂死看门狗：无此上限时默认烧满 6 小时
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # CACHE 升级守护需要对比推送基准提交
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 22.14.0
       - name: 回归测试（含机器人整局模拟）
         run: node test/test.js
         env:
           TEST_BASE_SHA: ${{ github.event.before || github.event.pull_request.base.sha }}
       - name: 平衡基线守护
         run: node test/balance.js check
+
+  lint-types:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
       - name: 类型检查（jsconfig checkJs + JSDoc）
-        run: npx --yes -p typescript@5.6 tsc -p jsconfig.json --noEmit
+        run: npx --yes -p typescript@5.6.3 tsc -p jsconfig.json --noEmit
       - name: ESLint 静态检查（跨文件全局符号）
-        run: npx --yes eslint@9 .
+        run: npx --yes eslint@9.17.0 .
 
   e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.12.8"
       - name: 缓存 Playwright 浏览器
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-1.58-chromium-${{ runner.os }}   # 版本进 key：升级 playwright 时缓存随之失效
+          key: playwright-1.58.0-chromium-${{ runner.os }}
+          restore-keys: |
+            playwright-1.58.0-chromium-
       - name: 安装 Playwright
         run: |
           pip install playwright==1.58.0
           playwright install --with-deps chromium
       - name: 浏览器 E2E
         run: python3 test/e2e.py
+      - name: 失败时上传现场截图
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failure
+          path: test-failure.png
+          if-no-files-found: ignore

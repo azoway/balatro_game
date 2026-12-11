@@ -11,7 +11,7 @@ const AudioFX = (() => {
   try { muted = localStorage.getItem("joker_muted") === "1"; } catch (e) { /* 忽略 */ }
   const ac = () => {
     ctx ||= new (window.AudioContext || window["webkitAudioContext"])();
-    if (ctx.state === "suspended") ctx.resume();   // 浏览器自动播放策略
+    if (ctx.state === "suspended") ctx.resume()?.catch?.(() => {});   // 浏览器自动播放策略（被拒不留悬空 Promise）
     return ctx;
   };
   function tone(freq, dur, type = "sine", vol = .18, when = 0) {
@@ -31,11 +31,17 @@ const AudioFX = (() => {
   let musicOff = false;
   try { musicOff = localStorage.getItem("joker_music") === "0"; } catch (e) { /* 忽略 */ }
   const CHORDS = [[0, 3, 7], [-4, 0, 3], [3, 7, 10], [-2, 2, 5]];   // Am F C G
+  function stopMusic() {
+    if (musicTimer) clearTimeout(musicTimer);
+    musicTimer = null;
+  }
   function startMusic() {
-    if (musicTimer) return;
+    if (musicTimer || muted || musicOff) return;
     const tick = () => {
+      musicTimer = null;
+      if (typeof document !== "undefined" && document.hidden) return;   // 隐藏即停表，回前台由 visibilitychange 重启
       const ante = (typeof G !== "undefined" && G.ante) || 1;
-      if (!muted && !musicOff && !(typeof document !== "undefined" && document.hidden)) {
+      if (!muted && !musicOff) {
         const chord = CHORDS[Math.floor(mStep / 8) % CHORDS.length];
         const deg = chord[Math.floor(Math.random() * chord.length)] + (Math.random() < .3 ? 12 : 0);
         tone(220 * Math.pow(2, deg / 12), .38, "sine", .035);
@@ -48,16 +54,18 @@ const AudioFX = (() => {
   }
 
   return {
-    startMusic,
+    startMusic, stopMusic,
     musicEnabled: () => !musicOff,
     toggleMusic: () => {
       musicOff = !musicOff;
       try { localStorage.setItem("joker_music", musicOff ? "0" : "1"); } catch (e) { /* 忽略 */ }
+      if (musicOff) stopMusic(); else startMusic();
       return !musicOff;
     },
     toggleMute: () => {
       muted = !muted;
       try { localStorage.setItem("joker_muted", muted ? "1" : "0"); } catch (e) { /* 忽略 */ }
+      if (muted) stopMusic(); else startMusic();
       return muted;
     },
     select: () => tone(520, .08, "triangle", .12),

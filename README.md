@@ -6,7 +6,7 @@ Balatro 风格的纯前端网页卡牌游戏，无任何依赖，打开 `index.h
 
 ![对局截图 / Gameplay](screenshot.png)
 
-> **English**: A Balatro-style roguelike deckbuilder in pure vanilla JS — zero dependencies, zero build step, just open `index.html`. Full English UI (toggle in the sidebar). Features: 12 poker hands incl. hidden ones, 54 Jokers across 6 mechanic classes (retriggers, scaling, held-in-hand, rule-benders, Blueprint copying, card growth) incl. 5 Legendaries, editions, tarot/spectral consumables that permanently sculpt your deck, booster packs, vouchers, 14 boss blinds, 5 starting decks, endless mode, daily runs, seeded share links (`?seed=…&deck=…`), achievements, collection & run history, offline PWA. Dev: `node test/test.js` (422 assertions incl. bot-driven full-run sims), `node test/balance.js` (win-rate / death-ante reports), `python3 test/e2e.py` (browser E2E).
+> **English**: A Balatro-style roguelike deckbuilder in pure vanilla JS — zero dependencies, zero build step, just open `index.html`. Full English UI (toggle in the sidebar). Features: 12 poker hands incl. hidden ones, 54 Jokers across 6 mechanic classes (retriggers, scaling, held-in-hand, rule-benders, Blueprint copying, card growth) incl. 5 Legendaries, editions, tarot/spectral consumables that permanently sculpt your deck, booster packs, vouchers, 14 boss blinds, 5 starting decks, endless mode, daily runs, seeded share links (`?seed=…&deck=…`), achievements, collection & run history, offline PWA. Dev: `node test/test.js` (full regression incl. bot-driven full-run sims; run it for the live assertion count), `node test/balance.js` (win-rate / death-ante reports), `python3 test/e2e.py` (browser E2E).
 
 ## 玩法
 
@@ -70,7 +70,7 @@ jsconfig.json checkJs 类型检查 + 编辑器智能提示（JSDoc typedef，CI 
 node test/test.js                  # 回归测试：牌型/计分/塔罗/商店/存档迁移/SW校验 + 机器人整局模拟
 python3 test/e2e.py                # 浏览器 E2E（需 playwright + chromium-headless-shell）
 
-# 平衡实验 CLI（多进程分片，500 局约 40 秒）
+# 平衡实验 CLI（多进程分片；500 局耗时视机器而定，本机约数分钟内）
 node test/balance.js report --runs=500            # 胜率(Wilson区间)/死亡分布/分Boss击杀率/分差/经济
 node test/balance.js report --mode=boss_rush      # 按模式仿真（quick / boss_rush）
 node test/balance.js tiers --runs=300             # 三档机器人(novice/standard/expert)难度带校验

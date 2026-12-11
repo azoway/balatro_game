@@ -10,6 +10,7 @@
        同种子配对 A/B：当前曲线 vs 候选曲线，输出逐种子胜负差
    node test/balance.js jokers  [--runs=40] [--rarity=all]
        单卡受控实验：开局白送小丑 X vs 空白组，测每张卡的边际底注增益
+   通用选项: --set key=value（可重复；覆盖 BALANCE 键值做 A/B，如 --set bossMult=2.5）
    node test/balance.js check   [--update]
        基线守护：对照 test/balance-baseline.json 的容差带，越界报错
    ========================================================= */
@@ -25,9 +26,22 @@ const opt = (name, dflt) => {
   const a = args.find(x => x.startsWith(`--${name}=`));
   return a ? a.slice(name.length + 3) : dflt;
 };
-const RUNS = parseInt(opt("runs", MODE === "jokers" ? "40" : MODE === "check" ? "150" : MODE === "tiers" ? "300" : "500"), 10);
+const RUNS = parseInt(opt("runs", MODE === "jokers" ? "40" : MODE === "check" ? "500" : MODE === "tiers" ? "300" : "500"), 10);
 const SHARDS = Math.max(1, parseInt(opt("shards", String(Math.min(8, os.cpus().length - 1))), 10));
 const SEED0 = 10007, SEEDSTEP = 7919;
+/* --set BALANCE 覆盖（可重复）：值按数字/布尔/JSON 数组解析，键必须存在于 BALANCE */
+const SETS = {};
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  const body = a.startsWith("--set=") ? a.slice(6) : a === "--set" ? args[++i] : null;
+  if (!body) continue;
+  const eq = body.indexOf("=");
+  if (eq < 0) continue;
+  const key = body.slice(0, eq), raw = body.slice(eq + 1);
+  SETS[key] = raw === "true" ? true : raw === "false" ? false
+    : /^-?\d+(\.\d+)?$/.test(raw) ? Number(raw)
+    : raw.startsWith("[") ? JSON.parse(raw) : raw;
+}
 
 /* ---------- worker 模式：执行任务清单并输出 JSON ---------- */
 if (MODE === "--worker" || args.includes("--worker")) {
@@ -37,9 +51,17 @@ if (MODE === "--worker" || args.includes("--worker")) {
   const api = compileGame();
   enableFastClock();
   const bots = {};
+  const BALANCE_SRC = { ...api.BALANCE }, ANTE_SRC = [...api.ANTE_BASE];
   (async () => {
     const out = [];
     for (const job of jobs) {
+      // 每份 job 前还原快照再按需覆盖：同进程混合任务（A/B 对照）不得互相串味
+      Object.assign(api.BALANCE, BALANCE_SRC);
+      api.ANTE_BASE.splice(0, api.ANTE_BASE.length, ...ANTE_SRC);
+      if (job.set) for (const [k, v] of Object.entries(job.set)) {
+        if (!(k in BALANCE_SRC)) throw new Error("--set 未知 BALANCE 键: " + k);
+        api.BALANCE[k] = v;
+      }
       if (job.ante) api.ANTE_BASE.splice(0, api.ANTE_BASE.length, ...job.ante);
       bots[job.bot] ||= makeBot(api, job.bot);
       const r = await bots[job.bot].simulate(job.seed, job.deck, { grantJoker: job.grantJoker, mode: job.mode });
@@ -63,25 +85,28 @@ function runTasks(tasks) {
     files.push(f);
     return new Promise((res, rej) => {
       execFile(process.execPath, [__filename, "--worker", `--jobs=${f}`],
-        { maxBuffer: 1 << 28 }, (err, stdout) => {
+        { maxBuffer: 1 << 28, timeout: 10 * 60e3 }, (err, stdout) => {
           if (err) return rej(err);
           results.push(...JSON.parse(stdout));
           res();
         });
     });
   });
-  return Promise.all(procs).then(() => {
-    files.forEach(f => { try { fs.unlinkSync(f); } catch (e) { /* 忽略 */ } });
-    console.log(`(${tasks.length} 局 · ${SHARDS} 分片 · ${((Date.now() - t0) / 1000).toFixed(1)}s)`);
-    return results;
-  });
+  // 临时文件成功/失败都清理；单片 10 分钟未完由 execFile timeout 杀掉（看门狗）
+  return Promise.all(procs)
+    .then(() => {
+      console.log(`(${tasks.length} 局 · ${SHARDS} 分片 · ${((Date.now() - t0) / 1000).toFixed(1)}s)`);
+      return results;
+    })
+    .finally(() => files.forEach(f => { try { fs.unlinkSync(f); } catch (e) { /* 忽略 */ } }));
 }
 
 const seeds = n => Array.from({ length: n }, (_, i) => SEED0 + i * SEEDSTEP);
 const mkTasks = (n, over = {}) => seeds(n).map(seed => ({
   seed, deck: opt("deck", "classic"), bot: opt("bot", "standard"),
   mode: opt("mode", "normal"),
-  ante: opt("ante", null)?.split(",").map(Number) || null, ...over,
+  ante: opt("ante", null)?.split(",").map(Number) || null,
+  set: Object.keys(SETS).length ? SETS : null, ...over,
 }));
 
 /* Wilson 95% 置信区间 */

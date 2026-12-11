@@ -29,7 +29,7 @@
    所有影响玩法的随机（洗牌 / Boss / 商店 / 小丑效果）走 rng()，
    纯视觉随机（彩带、倾斜）用 Math.random，不污染随机流。 */
 let _rngState = 1;
-function seedRNG(seed) { _rngState = (seed >>> 0) || 1; }
+function seedRNG(seed) { _rngState = seed >>> 0; }   // 0 是合法状态（mulberry32 首步即加常量），不得重映射到 1
 function rng() {
   _rngState = (_rngState + 0x6D2B79F5) >>> 0;
   let t = _rngState;
@@ -37,7 +37,10 @@ function rng() {
   t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 }
-const rnd = arr => arr[Math.floor(rng() * arr.length)];
+function rnd(arr) {
+  if (!arr.length) throw new Error("rnd: empty pool");
+  return arr[Math.floor(rng() * arr.length)];
+}
 
 /* 字符串 → uint32 种子 (djb2) */
 function hashStr(s) {
@@ -65,8 +68,15 @@ const G = {};
 /* ---------- 跨局统计 / 图鉴（独立于单局存档） ---------- */
 const STATS_KEY = "joker_stats_v1";
 function loadStats() {
-  try { return JSON.parse(localStorage.getItem(STATS_KEY)) || {}; }
-  catch (e) { return {}; }
+  try {
+    const s = JSON.parse(localStorage.getItem(STATS_KEY));
+    if (!s || typeof s !== "object" || Array.isArray(s)) return {};
+    // 形状兜底：数组字段非数组时归零，避免后续 .map/.includes 在坏档/导入码上抛错
+    for (const f of ["history", "achievements", "seenJokers", "seenConsumables", "seenVouchers"])
+      if (s[f] !== undefined && !Array.isArray(s[f])) s[f] = [];
+    if (!s.deckWins || typeof s.deckWins !== "object" || Array.isArray(s.deckWins)) s.deckWins = {};
+    return s;
+  } catch (e) { return {}; }
 }
 function saveStats(s) {
   try { localStorage.setItem(STATS_KEY, JSON.stringify(s)); } catch (e) { /* 忽略 */ }
@@ -171,7 +181,7 @@ function saveGame() {
   if (G.jokers?.some(j => JOKER_BY_ID.get(j.id)?.rarity === "legendary")) awardAchievement("legendary");
   try {
     const data = {
-      v: 8, ver: GAME_VERSION,
+      v: SAVE_VERSION, ver: GAME_VERSION, nextUid: G.nextUid || 0,
       money: G.money, ante: G.ante, round: G.round,
       blindIndex: G.blindIndex, bossId: G.boss?.id,
       jokers: G.jokers.map(j => ({ id: j.id, uid: j.uid, state: j.state, ed: j.ed })),
@@ -217,16 +227,45 @@ function saveGame() {
   } catch (e) { /* 隐私模式等场景静默失败 */ }
 }
 
+/* ---------- 存档消毒工具（导入码按敌意输入对待） ---------- */
+const SAVE_VERSION = 9;   // v9: 新增 nextUid 字段；旧档（v2-v8）仍可读，高于此版本拒绝（防静默降级丢字段）
+function saveNum(v, def, min, max) {
+  const n = typeof v === "number" ? v : NaN;
+  if (!Number.isFinite(n)) return def;
+  return Math.min(max, Math.max(min, n));
+}
+const saveInt = (v, def, min, max) => Math.floor(saveNum(v, def, min, max));
+
+/* uid 生成：整局递增计数（随档保存）保唯一，同毫秒连发不碰撞；随机后缀仅防跨局猜测，不吃播种 RNG */
+function newUid(prefix) {
+  G.nextUid = (G.nextUid || 0) + 1;
+  return prefix + G.nextUid.toString(36) + "-" + Math.random().toString(36).slice(2, 5);
+}
+/* 小丑/消耗品实例按白名单重建：未知 id 丢弃，state 只收有限数，ed 只收已知版本键，uid 非字符串则新生成 */
+function sanitizeJokerInst(j) {
+  if (!j || typeof j !== "object" || !JOKER_BY_ID.has(j.id)) return null;
+  return {
+    id: j.id,
+    uid: typeof j.uid === "string" && j.uid ? j.uid : newUid("j"),
+    ...(Number.isFinite(j.state) ? { state: j.state } : {}),
+    ...(EDITIONS[j.ed] ? { ed: j.ed } : {}),
+  };
+}
+function sanitizeConsumableInst(c) {
+  if (!c || typeof c !== "object" || !consumableDef(c.id)) return null;
+  return { id: c.id, uid: typeof c.uid === "string" && c.uid ? c.uid : newUid("t") };
+}
+
 /* 导入码/坏档防御：只接受形状合法的牌，且按白名单重建字段——
    rank/suit/enh/perm 会进 innerHTML 与计分，敌意"存档码"里的注入字段在此全部丢弃 */
 function sanitizeCards(list) {
   if (!Array.isArray(list)) return [];
   return list
-    .filter(c => c && SUITS.includes(c.suit) && RANK_VAL[c.rank] != null && typeof c.id === "string")
+    .filter(c => c && SUITS.includes(c.suit) && RANK_VAL[c.rank] != null && typeof c.id === "string" && c.id.length <= 128)
     .map(c => ({
       suit: c.suit, rank: c.rank, id: c.id,
       ...(ENH[c.enh] ? { enh: c.enh } : {}),
-      ...(typeof c.perm === "number" && Number.isFinite(c.perm) ? { perm: c.perm } : {}),
+      ...(typeof c.perm === "number" && Number.isFinite(c.perm) ? { perm: Math.min(10000, Math.max(-10000, c.perm)) } : {}),
     }));
 }
 
@@ -235,30 +274,44 @@ function loadGame() {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return false;
     const d = JSON.parse(raw);
-    if (typeof d.ante !== "number" || !Array.isArray(d.jokers)) return false;
+    if (!d || typeof d !== "object" || !Number.isFinite(d.ante) || !Array.isArray(d.jokers)) return false;
+    if (typeof d.v === "number" && d.v > SAVE_VERSION) return false;   // 高版本档交给对应版本客户端，拒绝静默降级
     newGameState();
-    if (typeof d.seed === "number") G.seed = d.seed;
-    seedRNG(typeof d.rngState === "number" ? d.rngState : G.seed);
-    G.money = d.money; G.ante = d.ante; G.round = d.round;
-    G.blindIndex = d.blindIndex ?? 0;
+    // uid 计数器：优先读档内 nextUid；缺失时按已有 uid 的计数后缀推导（旧档 v8- 兼容）
+    G.nextUid = saveInt(d.nextUid, 0, 0, 1e9);
+    if (!G.nextUid) for (const j of [...(Array.isArray(d.jokers) ? d.jokers : []), ...(Array.isArray(d.consumables) ? d.consumables : [])]) {
+      const m = j && typeof j.uid === "string" && /^(\d+)-/.exec(j.uid.slice(1));
+      if (m) G.nextUid = Math.max(G.nextUid, parseInt(m[1], 36));
+    }
+    if (Number.isFinite(d.seed)) G.seed = d.seed >>> 0;
+    seedRNG(Number.isFinite(d.rngState) ? d.rngState >>> 0 : G.seed);
+    G.money = saveNum(d.money, BALANCE.startMoney, 0, 1e12);
+    G.ante = saveInt(d.ante, 1, 1, 100000);
+    G.round = saveInt(d.round, 0, 0, 1e9);
+    G.blindIndex = saveInt(d.blindIndex, 0, 0, 2);
     G.boss = BOSSES.find(b => b.id === d.bossId) || rnd(BOSSES);
-    G.jokers = d.jokers.filter(j => JOKER_BY_ID.has(j.id));
-    G.consumables = (d.consumables || []).filter(c => consumableDef(c.id));
-    Object.assign(G.handLevels, d.handLevels);
-    G.handPlayCounts = d.handPlayCounts || {};
-    const cleanDeck = sanitizeCards(d.masterDeck);
-    if (cleanDeck.length) G.masterDeck = cleanDeck;
-    G.handSize = d.handSize ?? BALANCE.handSize;
-    G.bonusHands = d.bonusHands || 0;
-    G.bonusDiscards = d.bonusDiscards || 0;
-    G.freeReroll = d.freeReroll || 0;
-    G.seenBosses = Array.isArray(d.seenBosses) ? d.seenBosses : [];
+    G.jokers = d.jokers.map(sanitizeJokerInst).filter(Boolean);
+    G.consumables = (Array.isArray(d.consumables) ? d.consumables : []).map(sanitizeConsumableInst).filter(Boolean);
+    // 牌型等级/计数：只接受已知牌型键的有限整数（坏档字符串值会让 handStats 产 NaN）
+    if (d.handLevels && typeof d.handLevels === "object")
+      for (const k of Object.keys(HAND_TYPES)) if (k in d.handLevels) G.handLevels[k] = saveInt(d.handLevels[k], 1, 1, 9999);
+    G.handPlayCounts = {};
+    if (d.handPlayCounts && typeof d.handPlayCounts === "object")
+      for (const k of Object.keys(HAND_TYPES)) if (k in d.handPlayCounts) G.handPlayCounts[k] = saveInt(d.handPlayCounts[k], 0, 0, 1e9);
+    // masterDeck 在档内出现时以清洗结果为准（含合法削空后的空牌库，不再被新局满库复活覆盖）
+    if (Array.isArray(d.masterDeck)) G.masterDeck = sanitizeCards(d.masterDeck);
+    G.handSize = saveInt(d.handSize, BALANCE.handSize, 1, 20);
+    G.bonusHands = saveInt(d.bonusHands, 0, 0, 100);
+    G.bonusDiscards = saveInt(d.bonusDiscards, 0, 0, 100);
+    G.freeReroll = saveInt(d.freeReroll, 0, 0, 1000);
+    G.seenBosses = Array.isArray(d.seenBosses) ? d.seenBosses.filter(id => BOSSES.some(b => b.id === id)) : [];
     G.endless = !!d.endless;
-    G.bestHand = d.bestHand || null;
-    G.vouchers = (d.vouchers || []).filter(id => VOUCHER_BY_ID.has(id));
-    G.maxJokers = d.maxJokers ?? BALANCE.maxJokers;
-    G.maxConsumables = d.maxConsumables ?? BALANCE.maxConsumables;
-    G.interestCap = d.interestCap ?? BALANCE.interestCap;
+    G.bestHand = d.bestHand && HAND_TYPES[d.bestHand.type] && Number.isFinite(d.bestHand.total)
+      ? { type: d.bestHand.type, total: Math.max(0, d.bestHand.total) } : null;
+    G.vouchers = (Array.isArray(d.vouchers) ? d.vouchers : []).filter(id => VOUCHER_BY_ID.has(id));
+    G.maxJokers = saveInt(d.maxJokers, BALANCE.maxJokers, 1, 20);
+    G.maxConsumables = saveInt(d.maxConsumables, BALANCE.maxConsumables, 1, 20);
+    G.interestCap = saveInt(d.interestCap, BALANCE.interestCap, 0, 1000);
     // 开包快照按定义表过滤失效 id（旧版本改名/删卡的导入码不再让 showPackOverlay 抛错丢档）
     G.pendingPack = null;
     if (d.pendingPack && Array.isArray(d.pendingPack.choices)) {
@@ -268,28 +321,30 @@ function loadGame() {
       const choices = known ? d.pendingPack.choices.filter(id => typeof id === "string" && known(id)) : [];
       if (choices.length) G.pendingPack = { kind: d.pendingPack.kind, choices };
     }
-    G.deckId = d.deckId || "classic";
+    G.deckId = DECKS.some(x => x.id === d.deckId) ? d.deckId : "classic";
     G.mode = MODES.some(m => m.id === d.mode) ? d.mode : "normal";
     // v8: 挑战标志随档恢复；旧档回退为按当前种子推导（原行为）
     G.isDaily = d.isDaily ?? (G.seed === todaySeed());
     G.isWeekly = d.isWeekly ?? (G.seed === weekSeed());
     G.voucherDiscount = !!d.voucherDiscount;
-    G.investment = d.investment || 0;
-    G.doubleTag = d.doubleTag || 0;
-    G.soldCount = d.soldCount || 0;
+    G.investment = saveInt(d.investment, 0, 0, 1000);
+    G.doubleTag = saveInt(d.doubleTag, 0, 0, 100);
+    G.soldCount = saveInt(d.soldCount, 0, 0, 1e9);
     if (d.state === "playing" && d.mid && Array.isArray(d.mid.hand)) {
       Object.assign(G, {
         state: "playing",
         deck: sanitizeCards(d.mid.deck), hand: sanitizeCards(d.mid.hand),
-        handsLeft: d.mid.handsLeft, discardsLeft: d.mid.discardsLeft,
-        roundDiscards: d.mid.roundDiscards ?? 1,   // 旧档未知时按已弃牌处理，避免误发铁手成就
-        roundScore: d.mid.roundScore || 0, target: d.mid.target,
-        curHandSize: d.mid.curHandSize || G.handSize,
-        maxHands: d.mid.maxHands ?? 4, maxDiscards: d.mid.maxDiscards ?? 3,
-        sortMode: d.mid.sortMode || "rank",
+        handsLeft: saveInt(d.mid.handsLeft, 4, 0, 100), discardsLeft: saveInt(d.mid.discardsLeft, 3, 0, 100),
+        roundDiscards: saveInt(d.mid.roundDiscards, 1, 0, 1e9),   // 旧档未知时按已弃牌处理，避免误发铁手成就
+        roundScore: saveNum(d.mid.roundScore, 0, 0, Number.MAX_SAFE_INTEGER), target: saveNum(d.mid.target, 0, 0, Number.MAX_SAFE_INTEGER),
+        curHandSize: saveInt(d.mid.curHandSize, G.handSize, 1, 20),
+        maxHands: saveInt(d.mid.maxHands, 4, 0, 100), maxDiscards: saveInt(d.mid.maxDiscards, 3, 0, 100),
+        sortMode: d.mid.sortMode === "suit" ? "suit" : "rank",
       });
       G.currentBoss = activeBossFor(G);   // 含奇科禁用与 Boss Rush（旧写法回合中读档会丢 Boss Rush 减益）
-      G.disabledJokerUid = d.mid.disabledJokerUid ?? null;   // 猩红之心的禁用随档恢复
+      // 猩红之心的禁用随档恢复（仅当 uid 对应仍持有的小丑时才生效）
+      G.disabledJokerUid = typeof d.mid.disabledJokerUid === "string" && G.jokers.some(j => j.uid === d.mid.disabledJokerUid)
+        ? d.mid.disabledJokerUid : null;
       restoreBoard();
       flashMessage(S("msg_restored"));
       checkDeadEnd();   // 空手牌残局的存档（含被清洗为空的敌意手牌）：恢复后立即结算而非软锁
@@ -301,11 +356,11 @@ function loadGame() {
           playHand();
         }
       }
-    } else if (d.state === "roundwon" && d.cashout && typeof d.cashout.earn === "number" && Array.isArray(d.cashout.lines)) {
+    } else if (d.state === "roundwon" && d.cashout && Number.isFinite(d.cashout.earn) && Array.isArray(d.cashout.lines)) {
       // v7: 结算屏中刷新 → 恢复待收取奖励（lines 强制为字符串二元组，配合渲染端 esc 防注入）
       G.state = "roundwon";
       G._cashout = {
-        earn: d.cashout.earn,
+        earn: saveNum(d.cashout.earn, 0, 0, 1e12),
         lines: d.cashout.lines.filter(l => Array.isArray(l) && l.length === 2).map(l => [String(l[0]), String(l[1])]),
       };
       restoreBoard();
@@ -313,15 +368,16 @@ function loadGame() {
       flashMessage(S("msg_restored"));
     } else if (d.state === "shop" && Array.isArray(d.shop?.stock)) {
       // v6: 商店中存档 → 按 id 重建货架并回到商店（不重跑 rollShop / onShopEnter 钩子）
-      G.rerollCost = d.shop.rerollCost ?? BALANCE.rerollBase;
+      G.rerollCost = saveInt(d.shop.rerollCost, BALANCE.rerollBase, 0, 100000);
       G.shopStock = d.shop.stock.map(s => {
+        if (!s || typeof s !== "object") return null;
         const def = s.kind === "joker" ? JOKER_BY_ID.get(s.id)
           : s.kind === "planet" ? PLANETS.find(p => p.id === s.id)
           : s.kind === "tarot" ? TAROT_BY_ID.get(s.id)
           : s.kind === "spectral" ? SPECTRAL_BY_ID.get(s.id)
           : s.kind === "pack" ? PACKS.find(p => p.kind === s.id)
           : VOUCHER_BY_ID.get(s.id);
-        return def ? { kind: s.kind, def, ed: s.ed || null, sold: !!s.sold } : null;
+        return def ? { kind: s.kind, def, ed: EDITIONS[s.ed] ? s.ed : null, sold: !!s.sold } : null;
       }).filter(Boolean);
       restoreShop();
       flashMessage(S("msg_restored_shop"));
@@ -339,7 +395,7 @@ function newGameState(seed) {
   const s = (seed ?? Date.now()) >>> 0;
   seedRNG(s);
   Object.assign(G, {
-    seed: s,
+    seed: s, nextUid: 0,
     /* 局代际：每开一局 +1。async 流程（playHand/winRound）在每个 await 后比对，
        换局后游离的旧协程立即退出，不再把上局的计分结果写进新局（会破坏同种子承诺） */
     runId: (G.runId || 0) + 1,
@@ -395,7 +451,7 @@ function pickBoss() {
    startBlind 与回合中读档都经此计算 currentBoss。 */
 function activeBossFor(g = G) {
   if (!(g.mode === "boss_rush" || g.blindIndex === 2)) return null;
-  if (g.jokers.some(j => j.id === "chicot")) return null;
+  if (hasActiveJoker("chicot", g)) return null;   // 被猩红之心禁用的奇科不生效
   return g.boss;
 }
 
@@ -482,6 +538,10 @@ function isDebuffed(card, g = G) {
 }
 
 const hasJoker = (id, g = G) => !!g.jokers && g.jokers.some(j => j.id === id);
+/* 活跃小丑：排除被猩红之心禁用的一张。所有"是否生效"判定共用此口径
+   （规则改写 / 奇科 / 计分回调 / 生命周期钩子），避免禁用语义三处不一致 */
+function activeJokers(g = G) { return (g.jokers || []).filter(j => j.uid !== g.disabledJokerUid); }
+function hasActiveJoker(id, g = G) { return activeJokers(g).some(j => j.id === id); }
 
 /* 与 computeScoring 一致：显式接受 g，不隐式读全局（保证注入任意状态时结果自洽） */
 function evaluate(cards, g = G) {
@@ -492,8 +552,8 @@ function evaluate(cards, g = G) {
   const groups = Object.values(counts).sort((a, b) => b - a);
   const suits = new Set(active.map(c => c.suit));
   // 四指: 4 张即可组成同花/顺子；抄近路: 顺子允许跳 1 个点数
-  const minRun = hasJoker("four_fingers", g) ? 4 : 5;
-  const maxGap = hasJoker("shortcut", g) ? 2 : 1;
+  const minRun = hasActiveJoker("four_fingers", g) ? 4 : 5;
+  const maxGap = hasActiveJoker("shortcut", g) ? 2 : 1;
   const isFlush = active.length >= minRun && suits.size === 1;
   let isStraight = false;
   if (active.length >= minRun && new Set(ranks).size === active.length) {
@@ -517,7 +577,7 @@ function evaluate(cards, g = G) {
 
   // 计分牌：组成牌型的牌（高牌只算最大那张）；飞溅: 全部参与
   let scoringCards;
-  if (hasJoker("splash", g)) {
+  if (hasActiveJoker("splash", g)) {
     scoringCards = active.slice();
   } else if (type === "high_card") {
     const best = active.slice().sort((a, b) => RANK_VAL[b.rank] - RANK_VAL[a.rank])[0];
@@ -548,8 +608,7 @@ function handStats(type, g = G) {
 /* 蓝图解析：每个小丑的"有效计分定义"。copy:"right" 沿链取右侧第一个非复制小丑。
    返回 [{ j: 原实例(动画/版本用), def: 有效定义, inst: 状态来源实例 }] */
 function scoringJokers(g) {
-  return g.jokers
-    .filter(j => j.uid !== g.disabledJokerUid)   // 猩红之心禁用的小丑不参与计分
+  return activeJokers(g)   // 猩红之心禁用的小丑不参与计分
     .map((j, i, arr) => {
       let idx = i, def = JOKER_BY_ID.get(arr[idx].id), guard = 0;
       while (def?.copy === "right" && guard++ <= arr.length) {
@@ -587,18 +646,23 @@ function computeScoring(cards, g = G) {
   }
   /** @type {any[]} */
   const steps = [];
+  // 饱和：无尽连乘不得进 Infinity（落盘 JSON 会变 null）；回调返回值非有限数一律忽略
+  const sat = n => Number.isFinite(n) ? Math.min(n, Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
   const applyEffect = (j, r) => {
-    if (r.chips) chips += r.chips;
-    if (r.mult) mult += r.mult;
-    if (r.xmult) mult = Math.round(mult * r.xmult * 100) / 100;
+    if (r.chips && Number.isFinite(r.chips)) chips = sat(chips + r.chips);
+    if (r.mult && Number.isFinite(r.mult)) mult = sat(mult + r.mult);
+    if (r.xmult && Number.isFinite(r.xmult) && r.xmult > 0) mult = sat(Math.round(mult * r.xmult * 100) / 100);
     steps.push({ kind: "joker", joker: j, effect: r, chips, mult });
   };
   for (const c of ev.scoringCards) {
     // 重触发：每张牌的触发次数 = 1 + 各小丑的额外触发
     let triggers = 1;
     for (const { def, inst } of sj) {
-      if (def?.retrigger) triggers += def.retrigger(c, ctx, g, inst) || 0;
+      if (!def?.retrigger) continue;
+      const extra = Number(def.retrigger(c, ctx, g, inst));
+      if (Number.isFinite(extra)) triggers += extra;
     }
+    triggers = Math.max(1, Math.min(16, Math.floor(triggers) || 1));
     for (let t = 0; t < triggers; t++) {
       const add = CHIP_VAL(c.rank) + (c.enh === "bonus" ? ENH_CHIPS : 0) + (c.perm || 0);
       chips += add;
@@ -613,18 +677,21 @@ function computeScoring(cards, g = G) {
     }
   }
   // 手中牌（未打出、留在手里的）：钢铁牌 + 持有类小丑（男爵/射月）
+  // 显式排除本次打出的牌：纯函数不依赖 ui 的调用顺序（打出牌在注入状态里可能仍与手牌重叠）
+  const playedIds = new Set(cards.map(c => c.id));
   for (const hc of g.hand) {
+    if (playedIds.has(hc.id)) continue;
     if (hc.enh === "steel") {
-      mult = Math.round(mult * ENH_STEEL_X * 100) / 100;
+      mult = sat(Math.round(mult * ENH_STEEL_X * 100) / 100);
       steps.push({ kind: "held", card: hc, xmult: ENH_STEEL_X, chips, mult });
     }
     for (const { j, def, inst } of sj) {
       if (!def?.heldCard) continue;
       const r = def.heldCard(hc, g, inst);
       if (r) {
-        if (r.chips) chips += r.chips;
-        if (r.mult) mult += r.mult;
-        if (r.xmult) mult = Math.round(mult * r.xmult * 100) / 100;
+        if (r.chips && Number.isFinite(r.chips)) chips = sat(chips + r.chips);
+        if (r.mult && Number.isFinite(r.mult)) mult = sat(mult + r.mult);
+        if (r.xmult && Number.isFinite(r.xmult) && r.xmult > 0) mult = sat(Math.round(mult * r.xmult * 100) / 100);
         steps.push({ kind: "heldJoker", joker: j, card: hc, effect: r, chips, mult });
       }
     }
@@ -637,7 +704,8 @@ function computeScoring(cards, g = G) {
     const r = def.after(ctx, g, inst);
     if (r) applyEffect(j, r);
   }
-  return { ev, stats, ctx, steps, chips, mult, total: Math.floor(chips * mult), allDebuffed: false };
+  const rawTotal = Math.floor(chips * mult);
+  return { ev, stats, ctx, steps, chips, mult, total: Number.isFinite(rawTotal) ? Math.min(rawTotal, Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER, allDebuffed: false };
 }
 
 /* ---------- 商店库存 ---------- */
@@ -699,13 +767,13 @@ function choosePackOption(i) {
   const id = pk.choices[i];
   if (pk.kind === "arcana") {
     if (G.consumables.length >= G.maxConsumables) return "full";
-    G.consumables.push({ id, uid: "t" + Date.now() + Math.random().toString(36).slice(2, 5) });
+    G.consumables.push({ id, uid: newUid("t") });
   } else if (pk.kind === "celestial") {
     const def = PLANETS.find(p => p.id === id);
     G.handLevels[def.hand]++;
   } else {
     if (G.jokers.length >= G.maxJokers) return "full";
-    G.jokers.push({ id, uid: "j" + Date.now() + Math.random().toString(36).slice(2, 5) });
+    G.jokers.push({ id, uid: newUid("j") });
   }
   G.pendingPack = null;
   return true;

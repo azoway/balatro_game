@@ -203,6 +203,7 @@ const STR = {
   endless_start:     { zh: "♾️ 无尽模式!目标分数将持续增长", en: "♾️ Endless mode! Targets keep growing" },
 
   /* 存档 */
+  error_notice:      { zh: "⚠️ 发生了一个内部错误，进度已尽量保留；如反复出现可导出进度反馈", en: "⚠️ An internal error occurred; progress was kept where possible. Please report it via Export if it recurs" },
   msg_restored:      { zh: "📂 已恢复上局进度", en: "📂 Progress restored" },
   msg_restored_blind:{ zh: "📂 已恢复上局进度（回到盲注选择）", en: "📂 Progress restored (back to blind select)" },
   msg_restored_shop: { zh: "📂 已恢复上局进度（回到商店）", en: "📂 Progress restored (back to the shop)" },
@@ -210,6 +211,6 @@ const STR = {
 
 function S(key, ...args) {
   let s = L(STR[key]) ?? key;
-  args.forEach((a, i) => { s = s.replaceAll(`{${i}}`, a); });
+  args.forEach((a, i) => { s = s.replaceAll(`{${i}}`, () => String(a)); });   // 函数形式：参数含 $&/$1 不被特殊解释
   return s;
 }

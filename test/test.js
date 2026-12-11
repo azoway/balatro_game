@@ -11,8 +11,8 @@ const { G, evaluate, playHand, startBlind, discard, JOKER_DEFS, rollShop, rollEd
   computeScoring, newGameState, newGame, skipBlind, blindTarget, seedRNG, rng, buildDeck,
   TAROTS, TAROT_BY_ID, BOSSES, VOUCHERS, EDITIONS, DECKS, HAND_TYPES, PACKS,
   saveGame, loadGame, useConsumable, pickBoss, openPack, choosePackOption, skipPack, openShop,
-  loadStats, recordGameEnd, markJokersSeen, moveJoker,
-  ENH_CHIPS, ENH_MULT, ENH_STEEL_X, S, L } = api;
+  loadStats, recordGameEnd, markJokersSeen, moveJoker, activeBossFor,
+  ENH_CHIPS, ENH_MULT, ENH_STEEL_X, S, L, BALANCE } = api;
 
 let pass = 0, fail = 0;
 function assert(cond, msg) {
@@ -173,10 +173,10 @@ assert(sc.total === (120 + 7 * 5) * 12, "五条计分 120+35 ×12: " + sc.total)
 assert(api.PLANETS.length === 12 && Object.keys(HAND_TYPES).every(h => api.PLANETS.some(p => p.hand === h)), "12张星球牌覆盖全部牌型");
 
 /* ---------- 牌型规则小丑: 四指 / 抄近路 / 飞溅 ---------- */
-const flush4 = [c("2","♠"),c("5","♠"),c("9","♠"),c("K","♠")];
-assert(evaluate(flush4).type === "high_card", "无四指: 4张同花不成立");
+const flushHand4 = [c("2","♠"),c("5","♠"),c("9","♠"),c("K","♠")];
+assert(evaluate(flushHand4).type === "high_card", "无四指: 4张同花不成立");
 G.jokers = [{ id: "four_fingers", uid: "ff" }];
-assert(evaluate(flush4).type === "flush", "四指: 4张同花成立");
+assert(evaluate(flushHand4).type === "flush", "四指: 4张同花成立");
 assert(evaluate([c("3","♠"),c("4","♥"),c("5","♦"),c("6","♣")]).type === "straight", "四指: 4张顺子成立");
 G.jokers = [{ id: "shortcut", uid: "sc" }];
 assert(evaluate([c("2","♠"),c("4","♥"),c("6","♦"),c("8","♣"),c("10","♠")]).type === "straight", "抄近路: 跳点顺子");
@@ -279,6 +279,49 @@ G.disabledJokerUid = null;
 sc = computeScoring([c("7","♠"), c("7","♥")]);
 assert(sc.total === 144, "解除禁用后恢复加成");
 G.jokers = [];
+// 禁用语义统一：规则改写与奇科同样不得生效（此前 hasJoker 裸判定三处不一致）
+G.jokers = [{ id: "four_fingers", uid: "ff1" }, { id: "splash", uid: "sp1" }, { id: "shortcut", uid: "sc9" }];
+G.currentBoss = null;
+const zzFlushDis = [c("2","♥"), c("5","♥"), c("9","♥"), c("K","♥")];
+G.disabledJokerUid = "ff1";
+assert(evaluate(zzFlushDis).type !== "flush", "禁用四指: 4张同花不成同花");
+G.disabledJokerUid = null;
+assert(evaluate(zzFlushDis).type === "flush", "启用四指: 4张同花成同花");
+const pairKick = [c("7","♠"), c("7","♥"), c("A","♣")];
+G.disabledJokerUid = "sp1";
+assert(evaluate(pairKick).scoringCards.length === 2, "禁用飞溅: 散牌不计分");
+G.disabledJokerUid = null;
+assert(evaluate(pairKick).scoringCards.length === 3, "启用飞溅: 全牌计分");
+const gapRun = [c("2","♠"), c("4","♥"), c("6","♦"), c("8","♣"), c("10","♠")];
+G.disabledJokerUid = "sc9";
+assert(evaluate(gapRun).type !== "straight", "禁用抄近路: 跳点顺子失效");
+G.disabledJokerUid = null;
+assert(evaluate(gapRun).type === "straight", "启用抄近路: 跳点成顺");
+G.jokers = [{ id: "chicot", uid: "ch9" }];
+G.blindIndex = 2; G.boss = BOSSES[0];
+G.disabledJokerUid = "ch9";
+assert(activeBossFor() !== null, "禁用奇科: Boss 效果恢复");
+G.disabledJokerUid = null;
+assert(activeBossFor() === null, "启用奇科: Boss 效果失效");
+G.disabledJokerUid = null; G.jokers = []; G.blindIndex = 0;
+// 纯函数契约：持有循环显式排除本次打出的牌（注入状态里打出牌仍在手牌中时不得双算）
+newGameState(37);
+G.jokers = [{ id: "baron", uid: "b1" }];
+const playedK = c("K","♠"); playedK.id = "k1";
+const heldK = c("K","♥"); heldK.id = "k2";
+G.hand = [playedK, heldK];
+sc = computeScoring([playedK]);
+assert(sc.mult === 1.5, "持有触发排除打出牌本身: " + sc.mult);
+G.jokers = []; G.hand = [];
+// 无尽饱和：连乘不得进 Infinity（否则 JSON 落盘变 null）
+G.hand = Array.from({ length: 400 }, (_, i) => { const x = c("A","♠"); x.id = "st" + i; x.enh = "steel"; return x; });
+sc = computeScoring([c("2","♠"), c("2","♥")]);
+assert(Number.isFinite(sc.total) && sc.total <= Number.MAX_SAFE_INTEGER, "总分饱和在安全整数内: " + sc.total);
+G.hand = [];
+// seed 0 是合法 RNG 状态，不得与 seed 1 等价（存档 rngState=0 恢复不脱流）
+seedRNG(0); const seq0 = rng();
+seedRNG(1); const seq1 = rng();
+assert(seq0 !== seq1, "seedRNG(0) 不再重映射到 1");
 
 /* ---------- 幻灵牌 ---------- */
 assert(api.SPECTRALS.length === 5 && api.consumableDef("aura") && api.consumableDef("hermit"), "消耗品统一查询");
@@ -793,6 +836,25 @@ const deadPack = { ...v5save, v: 8, state: "other", pendingPack: { kind: "celest
 localStorage.setItem("joker_save_v1", JSON.stringify(deadPack));
 assert(loadGame() === true && G.pendingPack === null, "pendingPack 全失效则丢弃整包");
 localStorage.removeItem("joker_save_v1");
+// v9: 标量与实例字段同样按敌意输入消毒（此前只洗牌面，可 NaN 化整局或让渲染抛错）
+const evilInst = { ...v5save, v: 9, state: "other", money: "999", ante: 1,
+  handLevels: { pair: "x", flush: -3 }, bestHand: { type: "nope", total: 1e9 },
+  jokers: [{ id: "joker", uid: 'a"b', state: "NaNish", ed: "evil" }, { id: "nope", uid: "x" }, null],
+  consumables: [{ id: "hermit", uid: 5 }, null] };
+localStorage.setItem("joker_save_v1", JSON.stringify(evilInst));
+assert(loadGame() === true, "敌意实例档可加载");
+assert(G.money === BALANCE.startMoney && Number.isFinite(G.money), "money 非数字回落默认值");
+assert(G.jokers.length === 1 && G.jokers[0].state === undefined && G.jokers[0].ed === undefined, "小丑实例白名单重建(state/ed 非法即剥离)");
+assert(G.consumables.length === 1 && typeof G.consumables[0].uid === "string", "消耗品 uid 非字符串则新生成");
+assert(G.handLevels.pair === 1 && G.handLevels.flush === 1, "handLevels 非法值回落1级");
+assert(G.bestHand === null, "bestHand 未知牌型整条丢弃");
+sc = computeScoring([c("7","♠"), c("7","♥")]);
+assert(Number.isFinite(sc.total), "坏档后计分仍有限: " + sc.total);
+localStorage.removeItem("joker_save_v1");
+const futureSave = { ...v5save, v: 999 };
+localStorage.setItem("joker_save_v1", JSON.stringify(futureSave));
+assert(loadGame() === false, "高于存档版本的导入档被拒绝（不静默降级）");
+localStorage.removeItem("joker_save_v1");
 
 /* ---------- SW 资源清单与缓存版本校验 ---------- */
 {
@@ -804,7 +866,7 @@ localStorage.removeItem("joker_save_v1");
     assert(fs.existsSync(path.join(ROOT, a)), `SW 资源存在: ${a}`);
   }
   // 清单完备性由 harness 的 SOURCES 推导（单一事实来源），静态资源显式列出
-  const expected = [...SOURCES, "index.html", "style.css", "manifest.json", "icon.svg", "apple-touch-icon.png", "icon-maskable.png"];
+  const expected = [...SOURCES, "index.html", "style.css", "manifest.json", "icon.svg", "apple-touch-icon.png", "icon-maskable.png", "icon-192.png"];
   for (const f of expected) {
     assert(assetList.includes(f), `SW 清单包含: ${f}`);
   }
@@ -1150,6 +1212,15 @@ localStorage.removeItem("joker_save_v1");
   assert(useConsumable(G.consumables[0]) === true, "死局D: 吊人销毁最后的手牌");
   await new Promise(r => setTimeout(r, 30));
   assert(G.state === "over", "死局D: 消耗品清空手牌后结算而非软锁: " + G.state);
+  // E) 吊人销毁手牌但牌库尚有牌 → 先补满再继续，不是死局（此前误判负）
+  newGameState(889);
+  G.boss = BOSSES[0];
+  startBlind(0);
+  G.hand = G.hand.slice(0, 2);
+  G.consumables = [{ id: "hanged", uid: "dd2" }];
+  G.selected = new Set(G.hand.map(x => x.id));
+  assert(useConsumable(G.consumables[0]) === true && G.state === "playing" && G.hand.length === G.curHandSize,
+    "死局E: 吊人毁手牌后补满牌库续打: " + G.state + "/" + G.hand.length);
   localStorage.removeItem("joker_save_v1");
   localStorage.removeItem("joker_stats_v1");
 

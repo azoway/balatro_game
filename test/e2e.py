@@ -6,11 +6,14 @@
 
 覆盖: 开局/出牌计分 → 中途刷新恢复 → 牌库查看 → 帮助 → 商店/卡包 →
       牌组选择 → 键盘操作 → 分享链接 → 深链(?seed/?daily) → 商店刷新恢复 →
-      死局判负 → 消息堆叠 → 键盘选牌 → 塔罗即时生效 → 英文界面 → 全程无 JS 错误
+      死局判负 → 消息堆叠 → 键盘选牌 → 塔罗即时生效 → 英文界面 → SW 离线冒烟 → 全程无 JS 错误
 """
+import functools
+import http.server
 import os
 import pathlib
 import sys
+import threading
 
 from playwright.sync_api import sync_playwright
 
@@ -71,16 +74,24 @@ with sync_playwright() as p:
     check("帮助翻页", "2/" in title, title)
     page.keyboard.press("Escape")
 
-    # --- 商店 / 卡包（注入状态直达） ---
+    # --- 商店 / 卡包（注入状态直达开店，购买/出售走真实点击） ---
+    money0 = page.evaluate("() => { G.money = 99; openShop(); return G.money; }")
+    kinds = page.evaluate("() => G.shopStock.map(i => i.kind)")
+    check("商店含全部品类", all(k in kinds for k in ["joker", "planet", "pack", "voucher"]), str(kinds))
+    page.locator("#shop-items .buy-btn").nth(0).click()
+    page.wait_for_timeout(250)
+    r = page.evaluate("() => ({ jokers: G.jokers.length, money: G.money })")
+    check("真实点击购买小丑", r["jokers"] == 1 and r["money"] < money0, str(r))
+    page.locator(".so-joker").nth(0).click()
+    page.locator(".so-joker").nth(0).click()
+    page.wait_for_timeout(250)
+    check("双击确认卖出小丑", page.evaluate("() => G.jokers.length") == 0)
     r = page.evaluate("""() => {
-      G.money = 99; openShop();
-      const kinds = G.shopStock.map(i => i.kind);
       openPack('buffoon'); showPackOverlay();
       const packVisible = !document.getElementById('pack-open').classList.contains('hidden');
       pickPack(0);
-      return { kinds, packVisible, jokers: G.jokers.length };
+      return { packVisible, jokers: G.jokers.length };
     }""")
-    check("商店含全部品类", all(k in r["kinds"] for k in ["joker", "planet", "pack", "voucher"]), str(r["kinds"]))
     check("卡包3选1入手", r["packVisible"] and r["jokers"] >= 1)
     page.keyboard.press("Enter")   # 下一回合 → 盲注选择
     page.wait_for_timeout(300)
@@ -159,6 +170,12 @@ with sync_playwright() as p:
     page.keyboard.press("Enter")
     page.wait_for_timeout(150)
     check("焦点卡牌Enter选中", page.evaluate("() => G.selected.size") == 1 and page.evaluate("() => G.state") == "playing")
+    # 焦点在原生按钮上按 Enter：只触发按钮（排序），全局快捷键不得再出牌（双触发回归）
+    page.focus("#sort-rank")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(200)
+    r = page.evaluate("() => ({ state: G.state, scoring: G.scoring, sel: G.selected.size, score: G.roundScore })")
+    check("按钮焦点Enter不误出牌", r["state"] == "playing" and not r["scoring"] and r["sel"] == 1 and r["score"] == 0, str(r))
 
     # --- 力量塔罗回合中即时生效 ---
     check("力量塔罗立即+1弃牌", page.evaluate("""() => {
@@ -174,6 +191,40 @@ with sync_playwright() as p:
     check("英文界面", page.evaluate("() => document.title") == "JOKER — a Balatro-like")
     page.evaluate("() => { localStorage.setItem('joker_lang', 'zh'); localStorage.removeItem('joker_save_v1'); }")
 
+    # --- SW/离线冒烟（http 源：file:// 下 SW 注册被协议守卫跳过，此前零覆盖） ---
+    class QuietHandler(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+    handler = functools.partial(QuietHandler, directory=str(ROOT))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    ctx = browser.new_context()
+    page2 = ctx.new_page()
+    page2.on("pageerror", lambda e: errors.append("SW-PAGEERROR: " + str(e)))
+    page2.on("console", lambda m: errors.append("SW-CONSOLE: " + m.text) if m.type == "error" else None)
+    try:
+        page2.goto(f"http://127.0.0.1:{port}/index.html")
+        page2.wait_for_function("() => navigator.serviceWorker && !!navigator.serviceWorker.controller", timeout=15000)
+        ver = page2.evaluate("() => GAME_VERSION")
+        keys = page2.evaluate("() => caches.keys()")
+        check("SW已注册并缓存当前版本", f"joker-{ver}" in keys, str(keys))
+        ctx.set_offline(True)
+        page2.reload()
+        page2.wait_for_timeout(800)
+        check("断网刷新仍可打开", page2.locator("#hand .card").count() > 0 or page2.is_visible("#blind-select"))
+        ctx.set_offline(False)
+    except Exception as e:
+        check("SW冒烟", False, str(e))
+    finally:
+        ctx.close()
+        server.shutdown()
+
+    if any(not ok for _, ok in checks):
+        try:
+            page.screenshot(path=str(ROOT / "test-failure.png"))
+        except Exception:
+            pass
     browser.close()
 
 failed = [n for n, ok in checks if not ok]
